@@ -23,7 +23,7 @@
 | 签名 | **不需要**。`x-signature = md5(timestamp + 固定盐 + body)` 只作用于 `/matrix` 业务接口；LLM 通道、媒体网关 `/mavis/api/v1/mcp/*`、`/minimax-cloud/api/v1/*`（免费额度、签到）实测都只要 Bearer |
 | 客户端指纹 | 无 `device_id`/`yy`/`params.client` 之类要求，UA 对齐官方即可 |
 | 证书固定 | 主进程无 `setCertificateVerifyProc`/pinning，可直接抓包 |
-| 模型 | `MiniMax-M3.1-Flash`（思考**强制开启**，传 `thinking` 会 400）、`MiniMax-M3`（可开关） |
+| 模型 | `minimax-m3.1-flash`（思考**强制开启**，传 `thinking` 会 400）、`minimax-m3`（可开关） |
 | 上下文 | 两者都是 `context 512000` / `output 128000` |
 | OAuth | Device Authorization Grant + PKCE(S256)，`client_id=mcode-public`、`scope=agent.default`、`audience=agent-backend` |
 | 凭据落盘 | `~/.minimax/auth/prod/cn/mcode-public/auth.json`（`accessToken` / `refreshToken` / `expiresAtMs`） |
@@ -113,7 +113,7 @@ docker compose up -d --build
 # OpenAI 兼容
 curl http://127.0.0.1:7864/v1/chat/completions \
   -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"model":"MiniMax-M3.1-Flash","messages":[{"role":"user","content":"你好"}],"max_tokens":256}'
+  -d '{"model":"minimax-m3.1-flash","messages":[{"role":"user","content":"你好"}],"max_tokens":256}'
 
 # Anthropic 原生（Claude Code 直接指过来即可）
 curl http://127.0.0.1:7864/v1/messages \
@@ -126,7 +126,7 @@ curl http://127.0.0.1:7864/v1/messages \
 ```bash
 export ANTHROPIC_BASE_URL=http://127.0.0.1:7864
 export ANTHROPIC_AUTH_TOKEN=sk-minimaxcode
-export ANTHROPIC_MODEL=MiniMax-M3.1-Flash
+export ANTHROPIC_MODEL=minimax-m3.1-flash
 ```
 
 ### 模型清单（`GET /v1/models`）
@@ -137,18 +137,18 @@ export ANTHROPIC_MODEL=MiniMax-M3.1-Flash
 
 | id | type | 端点 | 别名 |
 |---|---|---|---|
-| `MiniMax-M3.1-Flash` | `chat` | `POST /v1/chat/completions`、`POST /v1/messages` | `M3.1-Flash` `m3.1-flash` `MiniMax-M3.1` |
-| `MiniMax-M3` | `chat` | 同上 | `M3` `minimax-m3` |
-| `MiniMax-Image` | `image` | `POST /v1/images/generations` | `image` `h3-image` `image-01` |
-| `MiniMax-H3` | `video` | `POST /v1/contents/generations/tasks` | `h3` `minimax-h3` |
-| `MiniMax-H3-Max` | `video` | 同上 | `h3-max` `minimax-h3-max-fast` |
-| `MiniMax-Hailuo-2.3` | `video` | 同上 | `h2.3` `hailuo` `hailuo-2.3` `minimax-hailuo-23` |
+| `minimax-m3.1-flash` | `chat` | `POST /v1/chat/completions`、`POST /v1/messages` | `M3.1-Flash` `m3.1-flash` `minimax-m3.1` |
+| `minimax-m3` | `chat` | 同上 | `M3` `minimax-m3` |
+| `minimax-image` | `image` | `POST /v1/images/generations` | `image` `h3-image` `image-01` |
+| `minimax-h3` | `video` | `POST /v1/contents/generations/tasks` | `h3` `minimax-h3` |
+| `minimax-h3-max` | `video` | 同上 | `h3-max` `minimax-h3-max-fast` |
+| `minimax-hailuo-2.3` | `video` | 同上 | `h2.3` `hailuo` `hailuo-2.3` `minimax-hailuo-23` |
 
 对话模型额外带 `context_window` / `max_output` / `reasoning`；媒体模型不带这些字段
 （没有 token 概念，带上只会让客户端误判它能吃 `messages`）。别名在 `/v1/models/{id}`
 里也认，大小写不敏感。
 
-> `MiniMax-Image` 是**能力标签**，不是上游型号：上游 `image_synthesize` 没有 `model`
+> `minimax-image` 是**能力标签**，不是上游型号：上游 `image_synthesize` 没有 `model`
 > 参数（见《[图片接口](#图片接口openai-图像协议)》）。列它只为让客户端能把「图片」
 > 配成一个可选的 model id。图片请求里写别的未知 model 也照常放行 —— 那个字段不生效，
 > 不值得为它拒绝请求。视频不同：`model` 决定计费与能力（全模态参考只有 H3 有），
@@ -158,7 +158,7 @@ export ANTHROPIC_MODEL=MiniMax-M3.1-Flash
 
 ```json
 {"error":{"type":"invalid_request_error","code":"invalid_request",
- "message":"模型 MiniMax-H3 是视频模型，请改用 POST /v1/contents/generations/tasks"}}
+ "message":"模型 minimax-h3 是视频模型，请改用 POST /v1/contents/generations/tasks"}}
 ```
 
 
@@ -173,8 +173,8 @@ export ANTHROPIC_MODEL=MiniMax-M3.1-Flash
 
 | 模型 | 行为 |
 |---|---|
-| `MiniMax-M3.1-Flash` | `forced_adaptive`——**任何情况都不传 `thinking`**。传 `type=disabled` 会被上游 400。 |
-| `MiniMax-M3` | 按 `thinking_policy`（auto/on/off）+ `reasoning_effort` 决定开关；预算是 `budget_tokens < max_tokens`，`max_tokens < 1536` 时放不下最小预算，降级为关闭思考（而不是发一个必然 400 的组合）。 |
+| `minimax-m3.1-flash` | `forced_adaptive`——**任何情况都不传 `thinking`**。传 `type=disabled` 会被上游 400。 |
+| `minimax-m3` | 按 `thinking_policy`（auto/on/off）+ `reasoning_effort` 决定开关；预算是 `budget_tokens < max_tokens`，`max_tokens < 1536` 时放不下最小预算，降级为关闭思考（而不是发一个必然 400 的组合）。 |
 | 未知模型 | 不传，交给服务端默认。 |
 
 ## 配置
@@ -348,9 +348,9 @@ export ANTHROPIC_MODEL=MiniMax-M3.1-Flash
 | 能力 | 结果 |
 |---|---|
 | 图片生成 / TTS / ASR / 音乐 | 正常出结果（成本低，走各自的额度池） |
-| `MiniMax-Hailuo-2.3` 视频 | 提交需 **280 credits**，额度不足时 `402` |
-| `MiniMax-H3` 视频 | 提交需 **416 credits**，且只走 M Plan 周额度 |
-| `MiniMax-H3-Max` 视频 | 5s/480P 实测报价 **229 credits**，与 H3 同属"需套餐档覆盖或账户积分" |
+| `minimax-hailuo-2.3` 视频 | 提交需 **280 credits**，额度不足时 `402` |
+| `minimax-h3` 视频 | 提交需 **416 credits**，且只走 M Plan 周额度 |
+| `minimax-h3-max` 视频 | 5s/480P 实测报价 **229 credits**，与 H3 同属"需套餐档覆盖或账户积分" |
 
 **402 是限额触顶，不是余额不足。** 上游原文写的是 "plan balance has run out …
 need to top up"，但控制台实际显示的是：
@@ -554,7 +554,7 @@ need to top up"，但控制台实际显示的是：
 
 ```json
 {
-  "model": "MiniMax-H3",
+  "model": "minimax-h3",
   "content": [
     {"type": "text", "text": "海边灯塔，黄昏，镜头缓慢推近"},
     {"type": "image_url", "image_url": {"url": "https://…/first.png"}, "role": "first_frame"}
@@ -567,11 +567,11 @@ need to top up"，但控制台实际显示的是：
 
 | 型号 | 能力 | 约束 |
 |---|---|---|
-| `MiniMax-H3` | 文生 / 首尾帧 / 全模态参考，自带原生音轨，需 416 credits | 768P / 2K，4–15 秒，7 种比例 |
-| `MiniMax-H3-Max` | 快出片变体（约 20 秒完成），只能文生 + 首尾帧 | **480P / 768P**，**5–15 秒**，没有 2K |
-| `MiniMax-Hailuo-2.3` | 成本更低，需 280 credits | 6 或 10 秒；1080P 仅 6 秒 |
+| `minimax-h3` | 文生 / 首尾帧 / 全模态参考，自带原生音轨，需 416 credits | 768P / 2K，4–15 秒，7 种比例 |
+| `minimax-h3-max` | 快出片变体（约 20 秒完成），只能文生 + 首尾帧 | **480P / 768P**，**5–15 秒**，没有 2K |
+| `minimax-hailuo-2.3` | 成本更低，需 280 credits | 6 或 10 秒；1080P 仅 6 秒 |
 
-> `h3-max` 以前被并进 `MiniMax-H3`，客户端要"快"实际拿到的是"慢而好"，属于静默改档；
+> `h3-max` 以前被并进 `minimax-h3`，客户端要"快"实际拿到的是"慢而好"，属于静默改档；
 > 现在两者是独立条目，`/v1/models` 也分开列。
 
 ### 六态与三条硬规矩
@@ -631,7 +631,7 @@ body 字段是强校验，prompt 后缀是弱校验：
 
 ```json
 {
-  "id": "462168147714259", "model": "MiniMax-Hailuo-2.3", "status": "running",
+  "id": "462168147714259", "model": "minimax-hailuo-2.3", "status": "running",
   "content": {"video_url": null, "last_frame_url": null},
   "error": null, "created_at": 1794386542, "updated_at": 1794388710,
   "duration": 6, "resolution": "720p", "ratio": "16:9"
@@ -649,7 +649,7 @@ token 用量，所以通常没有这一项，这是**已知缺口**而不是省�
 - **不做回调**：`callback_url` 接受但记 warning，请用 GET 轮询（上游本身也不支持）；
 - **不做取消**：上游没有取消接口，DELETE 只删本地记录，非终态返回 501；
 - 参考视频要额外给 `reference_video_duration_seconds`（上游拿它校验，网关无法可靠探测远程时长）；
-- 参考图 / 参考视频 / 参考音频只支持 `MiniMax-H3`。
+- 参考图 / 参考视频 / 参考音频只支持 `minimax-h3`。
 
 ## 语音接口（OpenAI 音频协议）
 
@@ -686,7 +686,9 @@ curl $BASE/v1/audio/capabilities -H "Authorization: Bearer $KEY"
 不附 `segments` / `language` / `duration` / `words`。
 
 音色：**只接受原生 `voice_id`**（当前 327 个，完整清单见
-[`docs/voice-list.md`](docs/voice-list.md)）；不做 OpenAI 别名映射。
+[`docs/voice-list.md`](docs/voice-list.md)）；不做 OpenAI 别名映射，
+但**大小写不敏感** —— `FEMALE-SHAONV` 会按预置清单归一化成 `female-shaonv`，
+清单外的值（新增/克隆音色）原样透传。
 
 ### 与 audio-adapter 规范的对齐
 
@@ -733,13 +735,13 @@ IP 上再复核一次（防 DNS rebinding），重定向逐跳复核，限大小
 ```bash
 curl $BASE/v1/contents/generations -H "Authorization: Bearer $KEY" \
   -H 'Content-Type: application/json' -d '{
-    "model": "MiniMax-Hailuo-2.3",
+    "model": "minimax-hailuo-2.3",
     "content": [{"type": "text", "text": "海边灯塔，黄昏，慢推镜"}],
     "duration": 6, "resolution": "720p"
   }'
 ```
 
-**只能用它跑 `MiniMax-Hailuo-2.3`。** 这是上游 400 原文实测的，不是设计选择：
+**只能用它跑 `minimax-hailuo-2.3`。** 这是上游 400 原文实测的，不是设计选择：
 
 ```
 requests[0].model legacy video tools support only `MiniMax-Hailuo-2.3`;
@@ -751,7 +753,7 @@ H3 / H3-Max 发给同步接口会被**本地 400** 拦下并指回 `/v1/contents
 
 | 项 | 同步接口 | 异步接口 |
 |---|---|---|
-| 模型 | 仅 `MiniMax-Hailuo-2.3` | H3 / H3-Max / Hailuo |
+| 模型 | 仅 `minimax-hailuo-2.3` | H3 / H3-Max / Hailuo |
 | 时长 | 6 / 10 秒 | H3 4–15 秒、H3-Max 5–15 秒 |
 | 档位 | 768P / 1080P（1080P 仅 6 秒） | H3 768P/2K、H3-Max 480P/768P |
 | 图片 | 仅单张首帧 | 首尾帧 + 全模态参考（H3） |

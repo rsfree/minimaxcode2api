@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/linguo2625469/minimaxcode2api/internal/audioproto"
 	"github.com/linguo2625469/minimaxcode2api/internal/media"
 )
 
@@ -46,7 +47,7 @@ func (s *Server) PanelVoices(ctx context.Context) ([]media.Voice, error) {
 
 // PanelVoicePreview 合成一段试听音频，返回 MP3 字节与 MIME。
 func (s *Server) PanelVoicePreview(ctx context.Context, voice, text string) ([]byte, string, error) {
-	voice = strings.TrimSpace(voice)
+	voice = audioproto.CanonicalVoice(voice)
 	text = strings.TrimSpace(text)
 	if voice == "" {
 		return nil, "", errors.New("voice 不能为空")

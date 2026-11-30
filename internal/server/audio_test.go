@@ -702,3 +702,44 @@ func TestPanelVoicesAndPreview(t *testing.T) {
 		t.Fatalf("上游 payload = %v", got)
 	}
 }
+
+// 上游区分大小写：网关要按预置清单归一化，否则 FEMALE-SHAONV 会被上游 400。
+func TestSpeechVoiceCaseInsensitive(t *testing.T) {
+	var mu sync.Mutex
+	var got map[string]any
+	f := newFixture(t, fakeAudioServer(t, &mu, &got), "tok1")
+
+	resp, raw := f.post(t, "/v1/audio/speech",
+		`{"model":"tts-1","voice":"FEMALE-SHAONV","input":"大小写测试"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("状态码 = %d，期望 200，body=%s", resp.StatusCode, raw)
+	}
+	if v := resp.Header.Get("X-MiniMax-Voice"); v != "female-shaonv" {
+		t.Fatalf("X-MiniMax-Voice = %q，期望归一化为 female-shaonv", v)
+	}
+	mu.Lock()
+	payload := got
+	mu.Unlock()
+	if payload["voice_id"] != "female-shaonv" {
+		t.Fatalf("上游 voice_id = %v，期望 female-shaonv", payload["voice_id"])
+	}
+}
+
+// 混合大小写的非 ASCII 风格 id 同样归一化（清单里带空格与括号）。
+func TestSpeechVoiceCaseInsensitiveMixed(t *testing.T) {
+	var mu sync.Mutex
+	var got map[string]any
+	f := newFixture(t, fakeAudioServer(t, &mu, &got), "tok1")
+
+	resp, raw := f.post(t, "/v1/audio/speech",
+		`{"model":"tts-1","voice":"chinese (mandarin)_news_anchor","input":"新闻"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("状态码 = %d，body=%s", resp.StatusCode, raw)
+	}
+	mu.Lock()
+	payload := got
+	mu.Unlock()
+	if payload["voice_id"] != "Chinese (Mandarin)_News_Anchor" {
+		t.Fatalf("上游 voice_id = %v", payload["voice_id"])
+	}
+}

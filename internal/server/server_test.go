@@ -25,7 +25,7 @@ const testKey = "sk-test-key"
 
 // anthropicMessageOK 一条最小的 Anthropic Messages 非流式响应。
 const anthropicMessageOK = `{
-  "id":"msg_1","type":"message","role":"assistant","model":"MiniMax-M3.1-Flash",
+  "id":"msg_1","type":"message","role":"assistant","model":"minimax-m3.1-flash",
   "content":[{"type":"text","text":"pong"}],
   "stop_reason":"end_turn",
   "usage":{"input_tokens":11,"output_tokens":3,"cache_read_input_tokens":4}
@@ -133,7 +133,7 @@ func TestFailoverOn401(t *testing.T) {
 	}, "good", "bad") // round_robin 从 cands[1] 起选，坏号放第二位才能保证第一次就打到它
 
 	resp, raw := f.post(t, "/v1/chat/completions",
-		`{"model":"MiniMax-M3.1-Flash","messages":[{"role":"user","content":"hi"}]}`)
+		`{"model":"minimax-m3.1-flash","messages":[{"role":"user","content":"hi"}]}`)
 
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("状态码 = %d，期望 200，body=%s", resp.StatusCode, raw)
@@ -186,7 +186,7 @@ func TestBadRequestNotRetried(t *testing.T) {
 	}, "a", "b")
 
 	resp, raw := f.post(t, "/v1/chat/completions",
-		`{"model":"MiniMax-M3.1-Flash","messages":[{"role":"user","content":"hi"}]}`)
+		`{"model":"minimax-m3.1-flash","messages":[{"role":"user","content":"hi"}]}`)
 
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("状态码 = %d，期望 400，body=%s", resp.StatusCode, raw)
@@ -207,7 +207,7 @@ func TestAllAccountsUnauthorized(t *testing.T) {
 	}, "a", "b")
 
 	resp, raw := f.post(t, "/v1/chat/completions",
-		`{"model":"MiniMax-M3.1-Flash","messages":[{"role":"user","content":"hi"}]}`)
+		`{"model":"minimax-m3.1-flash","messages":[{"role":"user","content":"hi"}]}`)
 
 	// 下游的 sk-mmx 已经验过，失效的是网关自己的上游账号 —— 必须是 502。
 	// 回 401 会让客户端以为自己 key 错了，重配/换 key 都无救。
@@ -227,7 +227,7 @@ func TestAllAccountsUnauthorized(t *testing.T) {
 }
 
 const upstreamSSE = `event: message_start
-data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"MiniMax-M3.1-Flash","usage":{"input_tokens":10,"output_tokens":1}}}
+data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"minimax-m3.1-flash","usage":{"input_tokens":10,"output_tokens":1}}}
 
 event: content_block_start
 data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}
@@ -274,7 +274,7 @@ func TestStreamConversion(t *testing.T) {
 	}, "good")
 
 	resp, raw := f.post(t, "/v1/chat/completions",
-		`{"model":"MiniMax-M3.1-Flash","stream":true,"stream_options":{"include_usage":true},`+
+		`{"model":"minimax-m3.1-flash","stream":true,"stream_options":{"include_usage":true},`+
 			`"messages":[{"role":"user","content":"hi"}]}`)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("状态码 = %d，期望 200，body=%s", resp.StatusCode, raw)
@@ -397,7 +397,7 @@ func TestMessagesPassthrough(t *testing.T) {
 		raw, _ := io.ReadAll(r.Body)
 		var got map[string]any
 		_ = json.Unmarshal(raw, &got)
-		if got["model"] != "MiniMax-M3" {
+		if got["model"] != "minimax-m3" {
 			w.WriteHeader(http.StatusInternalServerError)
 			fmt.Fprintf(w, `{"error":"model 未改写: %v"}`, got["model"])
 			return
@@ -479,14 +479,14 @@ func TestUnknownRouteJSON404(t *testing.T) {
 	}
 }
 
-// 模型详情要认别名：/v1/models/M3 与 /v1/models/MiniMax-M3 等价。
+// 模型详情要认别名：/v1/models/M3 与 /v1/models/minimax-m3 等价。
 // 之前只比原始 id，客户端拿别名探测会 404。
 func TestModelAliasLookup(t *testing.T) {
 	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Fatalf("模型查询不该打到上游")
 	}, "tok1")
 
-	for _, alias := range []string{"M3", "minimax-m3", "MiniMax-M3"} {
+	for _, alias := range []string{"M3", "minimax-m3", "minimax-m3"} {
 		resp, raw := f.get(t, "/v1/models/"+alias)
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("%s: 状态码 = %d，body=%s", alias, resp.StatusCode, raw)
@@ -494,7 +494,7 @@ func TestModelAliasLookup(t *testing.T) {
 		var out struct {
 			ID string `json:"id"`
 		}
-		if err := json.Unmarshal(raw, &out); err != nil || out.ID != "MiniMax-M3" {
+		if err := json.Unmarshal(raw, &out); err != nil || out.ID != "minimax-m3" {
 			t.Fatalf("%s: id = %q err=%v", alias, out.ID, err)
 		}
 	}

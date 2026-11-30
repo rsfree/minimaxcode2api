@@ -50,10 +50,10 @@ var apiDocs = []apiEndpoint{
 			opt("reasoning_effort", "string", "none|minimal|low|medium|high|xhigh|max"),
 			opt("parallel_tool_calls / user / n", "—", "按 OpenAI 语义接收"),
 		},
-		Body: `{"model":"MiniMax-M3.1-Flash","messages":[{"role":"user","content":"你好"}],"stream":false}`,
+		Body: `{"model":"minimax-m3.1-flash","messages":[{"role":"user","content":"你好"}],"stream":false}`,
 		Resp: `{"choices":[{"message":{"role":"assistant","content":"你好"},"finish_reason":"stop"}],"usage":{...}}`,
 		Notes: []string{
-			"MiniMax-M3.1-Flash 是 forced adaptive thinking，不能关；M3 可切换。",
+			"minimax-m3.1-flash 是 forced adaptive thinking，不能关；M3 可切换。",
 			"连续 tool 消息会合并进同一条 user 消息，符合上游严格交替要求。",
 		},
 	},
@@ -70,7 +70,7 @@ var apiDocs = []apiEndpoint{
 			opt("thinking", "object", "type + budget_tokens"),
 			opt("temperature / top_p / stop_sequences / metadata", "—", "按 Anthropic 语义"),
 		},
-		Body: `{"model":"MiniMax-M3.1-Flash","max_tokens":256,"messages":[{"role":"user","content":"你好"}]}`,
+		Body: `{"model":"minimax-m3.1-flash","max_tokens":256,"messages":[{"role":"user","content":"你好"}]}`,
 		Resp: `{"id":"msg_...","type":"message","content":[{"type":"text","text":"你好"}]}`,
 	},
 	{
@@ -87,7 +87,7 @@ var apiDocs = []apiEndpoint{
 	{
 		ID: "models", Group: "对话与模型", Method: "GET", Path: "/v1/models", Auth: true,
 		Summary: "模型清单（含 type：chat / image / video 与别名）",
-		Resp:    `{"object":"list","data":[{"id":"MiniMax-M3.1-Flash","type":"chat","aliases":["M3.1-Flash"],...}]}`,
+		Resp:    `{"object":"list","data":[{"id":"minimax-m3.1-flash","type":"chat","aliases":["M3.1-Flash"],...}]}`,
 	},
 	{
 		ID: "model", Group: "对话与模型", Method: "GET", Path: "/v1/models/{id}", Auth: true,
@@ -167,7 +167,7 @@ var apiDocs = []apiEndpoint{
 		ID: "video_create", Group: "视频", Method: "POST", Path: "/v1/contents/generations/tasks", Auth: true,
 		Summary: "创建异步视频任务（方舟协议 canonical）",
 		Params: []apiParam{
-			req("model", "string", "MiniMax-H3 / MiniMax-H3-Max / MiniMax-Hailuo-2.3"),
+			req("model", "string", "minimax-h3 / minimax-h3-max / minimax-hailuo-2.3"),
 			req("content", "array", "content items：text / image_url / video_url / audio_url"),
 			opt("duration", "int", "秒；各模型区间不同"),
 			opt("resolution", "string", "768P / 1080P / 2K / 480P（按模型）"),
@@ -176,7 +176,7 @@ var apiDocs = []apiEndpoint{
 			opt("return_last_frame / seed / output_format / draft", "—", "按方舟语义"),
 			opt("callback_url", "string", "接收但只记 warning（上游不支持回调）"),
 		},
-		Body: `{"model":"MiniMax-H3","content":[{"type":"text","text":"海边灯塔，黄昏"}],"duration":6,"resolution":"768P"}`,
+		Body: `{"model":"minimax-h3","content":[{"type":"text","text":"海边灯塔，黄昏"}],"duration":6,"resolution":"768P"}`,
 		Resp: `{"id":"4621...","status":"queued","content":{"video_url":null}}`,
 		Notes: []string{
 			"也挂在 /api/v3/contents/generations/tasks（Ark SDK 改 base_url 即可用）。",
@@ -186,7 +186,7 @@ var apiDocs = []apiEndpoint{
 	{
 		ID: "video_list", Group: "视频", Method: "GET", Path: "/v1/contents/generations/tasks", Auth: true,
 		Summary: "列出本地任务快照",
-		Resp:    `{"items":[{"id":"...","model":"MiniMax-H3","status":"running"}]}`,
+		Resp:    `{"items":[{"id":"...","model":"minimax-h3","status":"running"}]}`,
 	},
 	{
 		ID: "video_get", Group: "视频", Method: "GET", Path: "/v1/contents/generations/tasks/{id}", Auth: true,
@@ -203,13 +203,13 @@ var apiDocs = []apiEndpoint{
 		ID: "video_sync", Group: "视频", Method: "POST", Path: "/v1/contents/generations", Auth: true,
 		Summary: "同步出片（仅 Hailuo-2.3，上游自带轮询）",
 		Params: []apiParam{
-			req("model", "string", "只能是 MiniMax-Hailuo-2.3"),
+			req("model", "string", "只能是 minimax-hailuo-2.3"),
 			req("content", "array", "text + 单张首帧 image_url"),
 			opt("duration", "int", "6 / 10 秒"),
 			opt("resolution", "string", "768P / 1080P（1080P 仅 6 秒）"),
 		},
-		Body:  `{"model":"MiniMax-Hailuo-2.3","content":[{"type":"text","text":"海边灯塔"}],"duration":6,"resolution":"768P"}`,
-		Resp:  `{"created":1735689600,"model":"MiniMax-Hailuo-2.3","data":[{"url":"https://...mp4"}]}`,
+		Body:  `{"model":"minimax-hailuo-2.3","content":[{"type":"text","text":"海边灯塔"}],"duration":6,"resolution":"768P"}`,
+		Resp:  `{"created":1735689600,"model":"minimax-hailuo-2.3","data":[{"url":"https://...mp4"}]}`,
 		Notes: []string{"H3 / H3-Max 会本地 400 并指回异步接口，不消耗额度。"},
 	},
 	{

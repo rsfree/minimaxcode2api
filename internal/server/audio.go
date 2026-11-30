@@ -186,7 +186,9 @@ func (s *Server) handleSpeech(w http.ResponseWriter, r *http.Request) {
 
 	payload := map[string]any{"text": text}
 	// 只接受原生 voice_id：不做 OpenAI 别名映射（用户 2026-11-24 明确要求）。
-	voiceID := strings.TrimSpace(req.Voice.ID)
+	// 上游区分大小写（FEMALE-SHAONV → 400），这里按预置清单做大小写归一化；
+	// 清单外的值原样透传，避免挡住上游新增或克隆音色。
+	voiceID := audioproto.CanonicalVoice(req.Voice.ID)
 	payload["voice_id"] = voiceID
 	if speed > 0 {
 		payload["speed"] = speed
@@ -569,7 +571,7 @@ func (s *Server) handleAudioCapabilities(w http.ResponseWriter, r *http.Request)
 			"voices": map[string]any{
 				"native_only":   true,
 				"list_endpoint": "/v1/voices",
-				"note":          "只接受原生 voice_id；不做 OpenAI 别名映射",
+				"note":          "只接受原生 voice_id；大小写不敏感（按预置清单归一化）；不做 OpenAI 别名映射",
 			},
 			"input":            map[string]any{"max_chars": audioproto.MaxSpeechInput},
 			"response_formats": []string{audioproto.FormatMP3},

@@ -26,7 +26,7 @@
 |---|---|---|
 | `model` | 必填非空 | 任意非空字符串；上游固定 `speech-2.8-hd`（model 被忽略） |
 | `input` | 必填字符串 | **1–10000 字符**；超长 400 `param=input` |
-| `voice` | 必填非空 | **只接受原生 `voice_id`**（`GET /v1/voices`，当前 327 个）；不做 OpenAI 别名映射；空值 400 |
+| `voice` | 必填非空 | **只接受原生 `voice_id`**（`GET /v1/voices`，当前 327 个）；**大小写不敏感**（按清单归一化）；不做 OpenAI 别名映射；空值 400 |
 | `response_format` | 非空字符串，参考 mp3 | **只支持 `mp3`**；其余（含 wav/pcm/opus/aac/flac）400 `param=response_format` |
 | `speed` | 数字 | **0.5–2.0**；不传 = 1.0；超出 **400** `param=speed`，不钳位 |
 | `instructions` | 可选字符串 | **不支持**；传入非空值 400 `param=instructions` |
@@ -77,8 +77,10 @@ JSON 入参是网关扩展（便于 relay）：`{"audio_url"|"url"|"data","mime_
 
 - 完整清单：`GET /v1/voices`（当前 327 个预置音色），面板「音色」页可搜索与试听；
 - `voice` 传 `id` 字符串，或 `{"id":"..."}` 对象；
-- 传 `alloy` / `nova` 这类 OpenAI 名称不会被翻译，会按未知 id 交给上游处理；
-- 网关不做白名单校验（可能存在克隆音色），错误 id 由上游决定行为。
+- **大小写不敏感**：`FEMALE-SHAONV`、`Female-Shaonv` 都归一化为 `female-shaonv`
+  （上游区分大小写，传错大小写会 400，网关按内置的 327 条清单做归一化）；
+- 清单外的 id（上游新增或克隆音色）原样透传，不做白名单校验；
+- 传 `alloy` / `nova` 这类 OpenAI 名称不会被翻译，会按未知 id 交给上游处理。
 
 ## 5. 错误映射
 

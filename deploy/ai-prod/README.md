@@ -120,7 +120,7 @@ scp ... ; ssh ... 'tar -xzf ... && cd /opt/minimaxcode2api/src && docker build -
 | `https://minimaxcode.1task.cn/healthz` | 200 `{"ok":true,…,"version":"0.3.0"}` |
 | `/panel/`（SNI） | 200 |
 | `/v1/models` 无 key | 401 |
-| `/v1/models` 带 key | 200 `['MiniMax-M3.1-Flash','MiniMax-M3']` |
+| `/v1/models` 带 key | 200 `['minimax-m3.1-flash','minimax-m3']` |
 | `POST /v1/chat/completions` | 打通到上游（凭据有效），当前 **429 限额** |
 | 面板登录（管理员口令） | 200 `{"ok":true}` |
 | 账号视图 | 1 个，`mmoat_TL••••••AR4w`，剩余 17 462s |

@@ -9,7 +9,7 @@
 // 纪律：清单里只放**本网关真的受理**的模型。
 //   - 视频两个 id 由 videoproto.ResolveModel 实际受理，catalog_test 钉住两边一致；
 //   - 图片上游 image_synthesize **没有 model 参数**（见 README），所以
-//     MiniMax-Image 是"能力标签"而不是上游型号：列它是为了让客户端能把图片能力
+//     minimax-image 是"能力标签"而不是上游型号：列它是为了让客户端能把图片能力
 //     配成一个可选的 model id，请求里带不带它都走同一条上游链路。
 package modelcat
 
@@ -39,34 +39,34 @@ type Info struct {
 // 顺序即 /v1/models 的输出顺序：对话在前，媒体在后。
 var catalog = []Info{
 	{
-		ID: "MiniMax-M3.1-Flash", Kind: Chat,
+		ID: "minimax-m3.1-flash", Kind: Chat,
 		Aliases:       []string{"M3.1-Flash", "m3.1-flash", "MiniMax-M3.1"},
 		ContextWindow: 512000, MaxOutput: 128000, Thinking: "forced_adaptive",
 	},
 	{
-		ID: "MiniMax-M3", Kind: Chat,
+		ID: "minimax-m3", Kind: Chat,
 		Aliases:       []string{"M3", "minimax-m3"},
 		ContextWindow: 512000, MaxOutput: 128000, Thinking: "switchable",
 	},
 	{
 		// 能力标签，不是上游型号（上游无 model 参数）。别名覆盖三种常见写法：
 		// 客户端 UI 的「H3 Image」、官方图片模型名、以及最朴素的 image。
-		ID: "MiniMax-Image", Kind: Image,
+		ID: "minimax-image", Kind: Image,
 		Aliases: []string{"image", "h3-image", "image-01"},
 	},
 	{
-		ID: "MiniMax-H3", Kind: Video,
+		ID: "minimax-h3", Kind: Video,
 		Aliases: []string{"h3", "minimax-h3"},
 	},
 	{
 		// 与 H3 是两个不同的上游型号（不是同一模型的档位）：Max 是快出片变体，
 		// 只支持 480P/768P、只能文生 + 首尾帧，duration 5-15。别名必须与 H3
 		// 彻底分开 —— 早先把 h3-max 挂在 H3 上，等于把"要快"的请求静默换成"要质量"。
-		ID: "MiniMax-H3-Max", Kind: Video,
+		ID: "minimax-h3-max", Kind: Video,
 		Aliases: []string{"h3-max", "minimax-h3-max-fast"},
 	},
 	{
-		ID: "MiniMax-Hailuo-2.3", Kind: Video,
+		ID: "minimax-hailuo-2.3", Kind: Video,
 		Aliases: []string{"h2.3", "hailuo", "hailuo-2.3", "minimax-hailuo-23"},
 	},
 }

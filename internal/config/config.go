@@ -232,19 +232,19 @@ func Default() *Config {
 			NegativeMax: 1000,
 		},
 		Defaults: Defaults{
-			Model:           "MiniMax-M3.1-Flash",
+			Model:           "minimax-m3.1-flash",
 			MaxTokens:       8192,
 			ThinkingPolicy:  "auto",
 			ImageResolution: "1K",
 		},
 		Models: Models{
-			Expose: []string{"MiniMax-M3.1-Flash", "MiniMax-M3"},
+			Expose: []string{"minimax-m3.1-flash", "minimax-m3"},
 			Aliases: map[string]string{
-				"M3":           "MiniMax-M3",
-				"M3.1-Flash":   "MiniMax-M3.1-Flash",
-				"m3.1-flash":   "MiniMax-M3.1-Flash",
-				"minimax-m3":   "MiniMax-M3",
-				"MiniMax-M3.1": "MiniMax-M3.1-Flash",
+				"M3":           "minimax-m3",
+				"M3.1-Flash":   "minimax-m3.1-flash",
+				"m3.1-flash":   "minimax-m3.1-flash",
+				"minimax-m3":   "minimax-m3",
+				"MiniMax-M3.1": "minimax-m3.1-flash",
 			},
 		},
 		Logging: Logging{

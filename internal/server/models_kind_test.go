@@ -43,11 +43,11 @@ func TestModelsCoverImageAndVideo(t *testing.T) {
 	}
 
 	want := map[string]string{
-		"MiniMax-M3.1-Flash": "chat",
-		"MiniMax-M3":         "chat",
-		"MiniMax-Image":      "image",
-		"MiniMax-H3":         "video",
-		"MiniMax-Hailuo-2.3": "video",
+		"minimax-m3.1-flash": "chat",
+		"minimax-m3":         "chat",
+		"minimax-image":      "image",
+		"minimax-h3":         "video",
+		"minimax-hailuo-2.3": "video",
 	}
 	for id, kind := range want {
 		if got[id] != kind {
@@ -66,18 +66,18 @@ func TestModelsCoverImageAndVideo(t *testing.T) {
 	}
 }
 
-// 媒体模型的别名也要能查详情：/v1/models/h3 与 /v1/models/MiniMax-H3 等价。
+// 媒体模型的别名也要能查详情：/v1/models/h3 与 /v1/models/minimax-h3 等价。
 func TestModelAliasLookupMedia(t *testing.T) {
 	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Fatalf("模型查询不该打到上游")
 	}, "tok1")
 
 	cases := map[string]string{
-		"h3":       "MiniMax-H3",
-		"h2.3":     "MiniMax-Hailuo-2.3",
-		"hailuo":   "MiniMax-Hailuo-2.3",
-		"image":    "MiniMax-Image",
-		"image-01": "MiniMax-Image",
+		"h3":       "minimax-h3",
+		"h2.3":     "minimax-hailuo-2.3",
+		"hailuo":   "minimax-hailuo-2.3",
+		"image":    "minimax-image",
+		"image-01": "minimax-image",
 	}
 	for alias, wantID := range cases {
 		resp, raw := f.get(t, "/v1/models/"+alias)
@@ -101,7 +101,7 @@ func TestChatRejectsMediaModel(t *testing.T) {
 	}, "tok1")
 
 	resp, raw := f.post(t, "/v1/chat/completions",
-		`{"model":"MiniMax-H3","messages":[{"role":"user","content":"hi"}]}`)
+		`{"model":"minimax-h3","messages":[{"role":"user","content":"hi"}]}`)
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("状态码 = %d，期望 400，body=%s", resp.StatusCode, raw)
 	}
@@ -111,7 +111,7 @@ func TestChatRejectsMediaModel(t *testing.T) {
 
 	// Anthropic 入口同一套闸门。
 	resp, raw = f.post(t, "/v1/messages",
-		`{"model":"MiniMax-Image","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`)
+		`{"model":"minimax-image","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`)
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("/v1/messages 状态码 = %d，期望 400，body=%s", resp.StatusCode, raw)
 	}
@@ -134,7 +134,7 @@ func TestImagesModelKindGate(t *testing.T) {
 			{"output_file":"slot_0.png","output_url":"https://cdn.test/a.png","has_image_output":true}]}`))
 	}, "tok1")
 
-	resp, raw := f.post(t, "/v1/images/generations", `{"model":"MiniMax-M3","prompt":"x"}`)
+	resp, raw := f.post(t, "/v1/images/generations", `{"model":"minimax-m3","prompt":"x"}`)
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("对话模型发图片入口 = %d，期望 400，body=%s", resp.StatusCode, raw)
 	}

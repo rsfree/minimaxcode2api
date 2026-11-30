@@ -292,13 +292,20 @@ func (s *Server) resolveModel(name string) string {
 	if name == "" {
 		return cfg.Defaults.Model
 	}
-	if v, ok := cfg.Models.Aliases[name]; ok {
+	// 配置里的别名值可能是历史写法（MiniMax-M3），统一归一到清单的对外 ID。
+	canon := func(v string) string {
+		if info, ok := modelcat.Lookup(v); ok {
+			return info.ID
+		}
 		return v
+	}
+	if v, ok := cfg.Models.Aliases[name]; ok {
+		return canon(v)
 	}
 	// 大小写不敏感再试一次（客户端经常把模型名转小写）。
 	for k, v := range cfg.Models.Aliases {
 		if strings.EqualFold(k, name) {
-			return v
+			return canon(v)
 		}
 	}
 	if info, ok := modelcat.Lookup(name); ok {
@@ -306,7 +313,7 @@ func (s *Server) resolveModel(name string) string {
 	}
 	for _, m := range cfg.Models.Expose {
 		if strings.EqualFold(m, name) {
-			return m
+			return canon(m)
 		}
 	}
 	return name

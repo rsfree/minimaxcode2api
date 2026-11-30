@@ -83,14 +83,14 @@ func TestVideoEntriesAgreeWithProto(t *testing.T) {
 // Lookup 必须 id / 别名都认，且大小写不敏感（客户端经常把模型名转小写）。
 func TestLookup(t *testing.T) {
 	cases := map[string]string{
-		"MiniMax-H3":         "MiniMax-H3",
-		"h3":                 "MiniMax-H3",
-		"MiniMax-H3-Max":     "MiniMax-H3-Max",
-		"h3-max":             "MiniMax-H3-Max",
-		"MINIMAX-HAILUO-2.3": "MiniMax-Hailuo-2.3",
-		"h2.3":               "MiniMax-Hailuo-2.3",
-		"image":              "MiniMax-Image",
-		"m3":                 "MiniMax-M3",
+		"minimax-h3":         "minimax-h3",
+		"h3":                 "minimax-h3",
+		"minimax-h3-max":     "minimax-h3-max",
+		"h3-max":             "minimax-h3-max",
+		"MINIMAX-HAILUO-2.3": "minimax-hailuo-2.3",
+		"h2.3":               "minimax-hailuo-2.3",
+		"image":              "minimax-image",
+		"m3":                 "minimax-m3",
 		"":                   "",
 		"gpt-4o":             "",
 	}
