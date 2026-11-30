@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>MiniMax Code 2 API · 管理台</title>
 <link rel="icon" href="/panel/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/panel/style.css">
+<link rel="stylesheet" href="/panel/style.css?v=0.7.6">
 </head>
 <body>
 
@@ -57,6 +57,12 @@
       </a>
       <a href="#/models" data-view="models">
         <span class="ico">◇</span>模型
+      </a>
+      <a href="#/api" data-view="api">
+        <span class="ico">⌘</span>接口文档
+      </a>
+      <a href="#/voices" data-view="voices">
+        <span class="ico">♪</span>音色
       </a>
       <a href="#/tasks" data-view="tasks">
         <span class="ico">▤</span>任务
@@ -144,6 +150,64 @@
         <button id="refresh-models" class="btn">刷新</button>
       </header>
       <div class="card"><div id="models-body" class="table-wrap"></div></div>
+    </section>
+
+    <!-- 接口文档 -->
+    <section id="view-api" class="view">
+      <header class="page-head">
+        <div>
+          <h2>接口文档</h2>
+          <p class="muted">全部对外端点与参数；左侧选择，右侧查看示例并复制 cURL</p>
+        </div>
+        <div class="head-actions">
+          <input id="api-search" class="search-input" type="search" placeholder="搜索端点 / 参数…">
+          <button id="refresh-api" class="btn">刷新</button>
+        </div>
+      </header>
+      <div class="api-layout">
+        <aside class="card api-nav" id="api-nav"></aside>
+        <article class="card api-detail" id="api-detail"></article>
+      </div>
+    </section>
+
+    <!-- 音色 -->
+    <section id="view-voices" class="view">
+      <header class="page-head">
+        <div>
+          <h2>音色</h2>
+          <p class="muted">上游预置音色；点击行选中，在试听面板合成（真实计费）</p>
+        </div>
+        <div class="head-actions">
+          <input id="voice-search" class="search-input" type="search" placeholder="搜索 id / 名称…">
+          <button id="refresh-voices" class="btn">刷新</button>
+        </div>
+      </header>
+      <div class="voice-layout">
+        <div class="card voice-table-card">
+          <div class="card-head">
+            <h3>音色列表</h3>
+            <span class="muted small" id="voice-count">—</span>
+          </div>
+          <div id="voice-table" class="table-wrap voice-table-wrap"></div>
+        </div>
+        <aside class="card voice-side">
+          <div class="card-head"><h3>试听</h3><span class="badge" id="voice-cat" hidden></span></div>
+          <div class="voice-selected">
+            <div class="muted small" id="voice-selected-name">未选择音色</div>
+            <code id="voice-selected-id">—</code>
+          </div>
+          <label class="voice-text-label">文本
+            <textarea id="voice-text" rows="3" maxlength="200">你好，这是音色试听。</textarea>
+          </label>
+          <button id="voice-play" class="btn btn-primary btn-block" disabled>合成并播放</button>
+          <audio id="voice-audio" controls hidden></audio>
+          <p class="muted small">每次试听都会产生真实 TTS 调用（按字符计费，上限 200 字）。</p>
+          <div class="voice-copy" id="voice-copy-row" hidden>
+            <code id="voice-copy-id"></code>
+            <button id="voice-copy" class="btn btn-sm" type="button">复制 id</button>
+          </div>
+        </aside>
+      </div>
     </section>
 
     <!-- 任务（视频异步任务） -->
@@ -311,6 +375,6 @@
 
 <div id="toast" class="toast" hidden></div>
 
-<script src="/panel/app.js"></script>
+<script src="/panel/app.js?v=0.7.6"></script>
 </body>
 </html>

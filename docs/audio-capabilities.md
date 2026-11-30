@@ -4,7 +4,7 @@
 > 枚举、默认值、数值区间以本文件为准；未在本文件声明的取值一律 400。
 >
 > 同源实现：`internal/audioproto/proto.go`；机器可读版：`GET /v1/audio/capabilities`。
-> 版本 **0.7.0**，核对日期 **2026-11-24**。
+> 版本 **0.6.11**，核对日期 **2026-11-30**。
 
 ## 1. 上游事实（探测证据）
 
@@ -26,7 +26,7 @@
 |---|---|---|
 | `model` | 必填非空 | 任意非空字符串；上游固定 `speech-2.8-hd`（model 被忽略） |
 | `input` | 必填字符串 | **1–10000 字符**；超长 400 `param=input` |
-| `voice` | 必填非空 | 13 个 OpenAI 别名（见下）+ **任意原生 `voice_id` 直传**；空值 400 |
+| `voice` | 必填非空 | **只接受原生 `voice_id`**（`GET /v1/voices`，当前 327 个）；不做 OpenAI 别名映射；空值 400 |
 | `response_format` | 非空字符串，参考 mp3 | **只支持 `mp3`**；其余（含 wav/pcm/opus/aac/flac）400 `param=response_format` |
 | `speed` | 数字 | **0.5–2.0**；不传 = 1.0；超出 **400** `param=speed`，不钳位 |
 | `instructions` | 可选字符串 | **不支持**；传入非空值 400 `param=instructions` |
@@ -39,7 +39,7 @@
 响应：原始 MP3 字节，`Content-Type: audio/mpeg`；`stream_format=sse` 时按
 `speech.audio.delta` → `speech.audio.done` → `[DONE]` 下发（网关扩展，上游一次给完整音频）。
 
-诊断头：`X-MiniMax-Format: mp3`、`X-MiniMax-Voice`、`X-MiniMax-Voice-Alias`（命中别名时）。
+诊断头：`X-MiniMax-Format: mp3`、`X-MiniMax-Voice`（实际下发的 voice_id）。
 
 ## 3. `POST /v1/audio/transcriptions`
 
@@ -71,20 +71,14 @@
 JSON 入参是网关扩展（便于 relay）：`{"audio_url"|"url"|"data","mime_type"}`；
 其他 Content-Type 一律 **415**。
 
-## 4. 音色映射（13 个 OpenAI 别名）
+## 4. 音色
 
-| OpenAI | MiniMax | OpenAI | MiniMax |
-|---|---|---|---|
-| alloy | male-qn-qingse | nova | female-shaonv |
-| echo | male-qn-jingying | shimmer | female-tianmei |
-| fable | male-qn-jingying-jingpin | sage | female-yujie |
-| onyx | male-qn-badao | coral | female-chengshu |
-| ash | male-qn-daxuesheng | ballad | male-qn-badao-jingpin |
-| verse | male-qn-qingse-jingpin | marin | female-shaonv-jingpin |
-| cedar | male-qn-jingying-jingpin | | |
+**只接受原生 `voice_id`**，不做 OpenAI 别名映射：
 
-原生音色：`GET /v1/voices`（当前 327 个），`voice` 直接传 `id`。
-映射是**近似**（性别/语调），不承诺与 OpenAI 听感一致。
+- 完整清单：`GET /v1/voices`（当前 327 个预置音色），面板「音色」页可搜索与试听；
+- `voice` 传 `id` 字符串，或 `{"id":"..."}` 对象；
+- 传 `alloy` / `nova` 这类 OpenAI 名称不会被翻译，会按未知 id 交给上游处理；
+- 网关不做白名单校验（可能存在克隆音色），错误 id 由上游决定行为。
 
 ## 5. 错误映射
 

@@ -13,6 +13,11 @@
     view: 'overview',
     accounts: [],
     tasks: [],
+    api: null,
+    apiSelected: '',
+    voices: null,
+    voiceSelected: null,
+    voiceURL: '',
     pollTimer: null,
     logTimer: null,
     busy: false,
@@ -137,7 +142,7 @@
 
   // ---------- 路由 ----------
 
-  const views = ['overview', 'accounts', 'models', 'tasks', 'signin', 'logs', 'probes', 'settings'];
+  const views = ['overview', 'accounts', 'models', 'api', 'voices', 'tasks', 'signin', 'logs', 'probes', 'settings'];
 
   function navigate(hash, silent) {
     const name = String(hash || '').replace(/^#\/?/, '') || 'overview';
@@ -160,6 +165,8 @@
     if (view === 'overview') { loadOverview(); loadUsage(); }
     if (view === 'accounts') loadAccounts();
     if (view === 'models') loadModels();
+    if (view === 'api') loadApiDocs();
+    if (view === 'voices') loadVoices();
     if (view === 'tasks') loadTasks();
     if (view === 'signin') loadSignin();
     if (view === 'logs') loadLogs();
@@ -1267,6 +1274,308 @@
       btn.textContent = '保存';
     }
   });
+
+  // ---------- 接口文档 ----------
+
+  const METHOD_CLASS = { GET: 'ok', POST: 'accent', DELETE: 'err' };
+  const methodBadge = (m) => el('span', 'method ' + (METHOD_CLASS[m] || 'accent'), m);
+
+  async function loadApiDocs(force) {
+    if (state.api && !force) { renderApiNav(); return; }
+    try {
+      const d = await api('/panel/api/endpoints');
+      state.api = d.endpoints || [];
+      if (!state.api.some((e) => e.id === state.apiSelected)) {
+        state.apiSelected = state.api.length ? state.api[0].id : '';
+      }
+      renderApiNav();
+      renderApiDetail();
+    } catch (err) {
+      if (err.status === 401) return showGate();
+      toast(err.message, true);
+    }
+  }
+
+  function filteredApi() {
+    const q = ($('#api-search').value || '').trim().toLowerCase();
+    const all = state.api || [];
+    if (!q) return all;
+    return all.filter((e) => {
+      const params = (e.params || []).map((p) => p.name + ' ' + p.desc).join(' ');
+      return [e.method, e.path, e.summary, e.group, params].join(' ').toLowerCase().includes(q);
+    });
+  }
+
+  function renderApiNav() {
+    const box = $('#api-nav');
+    box.textContent = '';
+    const list = filteredApi();
+    if (!list.length) {
+      box.appendChild(el('div', 'api-empty muted small', '没有匹配的端点'));
+      return;
+    }
+    let group = '';
+    for (const e of list) {
+      if (e.group !== group) {
+        box.appendChild(el('div', 'api-group', e.group));
+        group = e.group;
+      }
+      const btn = el('button', 'api-item' + (e.id === state.apiSelected ? ' active' : ''));
+      btn.type = 'button';
+      btn.appendChild(methodBadge(e.method));
+      btn.appendChild(el('span', 'api-path mono', e.path));
+      btn.addEventListener('click', () => {
+        state.apiSelected = e.id;
+        renderApiNav();
+        renderApiDetail();
+      });
+      box.appendChild(btn);
+    }
+  }
+
+  function codeBlock(title, text) {
+    const wrap = el('div', 'api-code');
+    const head = el('div', 'api-code-head');
+    head.appendChild(el('span', '', title));
+    const btn = el('button', 'btn btn-sm', '复制');
+    btn.type = 'button';
+    btn.addEventListener('click', () => copyText(text));
+    head.appendChild(btn);
+    wrap.appendChild(head);
+    const pre = el('pre', 'code-block');
+    pre.textContent = text;
+    wrap.appendChild(pre);
+    return wrap;
+  }
+
+  function curlFor(e) {
+    const lines = [`curl -X ${e.method} ${location.origin}${e.path}`];
+    if (e.auth) lines.push('-H "Authorization: Bearer $KEY"');
+    if (e.path.endsWith('/v1/audio/transcriptions')) {
+      lines.push('-F "file=@sample.mp3" -F "model=whisper-1" -F "response_format=text"');
+    } else if (e.body && !e.body.startsWith('multipart:')) {
+      lines.push('-H "Content-Type: application/json"');
+      lines.push(`-d '${e.body}'`);
+    }
+    return lines.join(' \\\n  ');
+  }
+
+  function renderApiDetail() {
+    const box = $('#api-detail');
+    box.textContent = '';
+    const e = (state.api || []).find((x) => x.id === state.apiSelected);
+    if (!e) {
+      box.appendChild(el('p', 'muted', '选择左侧端点查看详情'));
+      return;
+    }
+
+    const head = el('div', 'api-head');
+    head.appendChild(methodBadge(e.method));
+    head.appendChild(el('code', 'api-path', e.path));
+    head.appendChild(el('span', e.auth ? 'badge ok' : 'badge', e.auth ? 'Bearer' : '免鉴权'));
+    box.appendChild(head);
+    box.appendChild(el('p', 'api-summary', e.summary));
+
+    if (e.params && e.params.length) {
+      box.appendChild(el('div', 'api-label', '参数'));
+      const wrap = el('div', 'table-wrap');
+      const t = el('table', 'api-params');
+      const thead = el('thead');
+      const htr = el('tr');
+      ['字段', '类型', '必填', '说明'].forEach((h) => htr.appendChild(el('th', '', h)));
+      thead.appendChild(htr);
+      t.appendChild(thead);
+      const tb = el('tbody');
+      for (const p of e.params) {
+        const tr = el('tr');
+        // 参数名里的 _ / 允许断行：窄屏下 "response_format" 不会变成 "response_for mat"。
+        tr.appendChild(el('td', 'mono', String(p.name).replace(/([_/])/g, '$1\u200B')));
+        tr.appendChild(el('td', 'muted', p.type));
+        const tdReq = el('td');
+        tdReq.appendChild(el('span', p.required ? 'badge warn' : 'badge', p.required ? '必填' : '可选'));
+        tr.appendChild(tdReq);
+        tr.appendChild(el('td', '', p.desc));
+        tb.appendChild(tr);
+      }
+      t.appendChild(tb);
+      wrap.appendChild(t);
+      box.appendChild(wrap);
+    }
+
+    if (e.body) box.appendChild(codeBlock('请求示例', e.body));
+    if (e.resp) box.appendChild(codeBlock('响应示例', e.resp));
+    if (e.notes && e.notes.length) {
+      box.appendChild(el('div', 'api-label', '说明'));
+      const ul = el('ul', 'api-notes');
+      for (const n of e.notes) ul.appendChild(el('li', '', n));
+      box.appendChild(ul);
+    }
+    box.appendChild(codeBlock('cURL', curlFor(e)));
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      toast('已复制');
+    } catch {
+      toast('复制失败', true);
+    }
+  }
+
+  // ---------- 音色 ----------
+
+  async function loadVoices(force) {
+    if (state.voices && !force) { renderVoiceTable(); return; }
+    const box = $('#voice-table');
+    box.textContent = '';
+    box.appendChild(el('p', 'muted small', '加载中…'));
+    try {
+      const d = await api('/panel/api/voices');
+      state.voices = d.voices || [];
+      if (state.voiceSelected && !state.voices.some((v) => v.id === state.voiceSelected)) {
+        state.voiceSelected = null;
+      }
+      renderVoiceTable();
+      syncVoiceSide();
+    } catch (err) {
+      if (err.status === 401) return showGate();
+      box.textContent = '';
+      box.appendChild(el('p', 'err-text', '音色加载失败：' + err.message));
+    }
+  }
+
+  function renderVoiceTable() {
+    const box = $('#voice-table');
+    box.textContent = '';
+    const q = ($('#voice-search').value || '').trim().toLowerCase();
+    const all = state.voices || [];
+    const list = all.filter((v) => {
+      if (!q) return true;
+      return (v.id + ' ' + (v.name || '') + ' ' + (v.category || '')).toLowerCase().includes(q);
+    });
+    $('#voice-count').textContent = `${list.length} / ${all.length}`;
+    if (!list.length) {
+      box.appendChild(el('p', 'muted small', all.length ? '没有匹配的音色' : '暂无音色'));
+      return;
+    }
+
+    const table = el('table', 'voice-table');
+    const thead = el('thead');
+    const htr = el('tr');
+    ['voice_id', '名称', '类别'].forEach((h) => htr.appendChild(el('th', '', h)));
+    thead.appendChild(htr);
+    table.appendChild(thead);
+
+    const tbody = el('tbody');
+    for (const v of list) {
+      const tr = el('tr', 'voice-row' + (v.id === state.voiceSelected ? ' active' : ''));
+      tr.dataset.id = v.id;
+      tr.appendChild(el('td', 'mono nowrap', v.id));
+      tr.appendChild(el('td', '', v.name || '—'));
+      const tdCat = el('td');
+      tdCat.appendChild(el('span', 'badge', v.category || '—'));
+      tr.appendChild(tdCat);
+      tr.addEventListener('click', () => selectVoice(v));
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    box.appendChild(table);
+  }
+
+  function selectVoice(v) {
+    state.voiceSelected = v.id;
+    $$('#voice-table tr.voice-row').forEach((tr) => {
+      tr.classList.toggle('active', tr.dataset.id === v.id);
+    });
+    syncVoiceSide();
+    // 单列布局时试听面板在列表下方：选中后带过去，省得用户还以为没反应。
+    if (window.innerWidth <= 980) {
+      const btn = $('#voice-play');
+      if (btn) btn.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }
+
+  function syncVoiceSide() {
+    const v = (state.voices || []).find((x) => x.id === state.voiceSelected);
+    const play = $('#voice-play');
+    if (!v) {
+      $('#voice-selected-name').textContent = '未选择音色';
+      $('#voice-selected-id').textContent = '—';
+      $('#voice-cat').hidden = true;
+      $('#voice-copy-row').hidden = true;
+      play.disabled = true;
+      return;
+    }
+    $('#voice-selected-name').textContent = v.name || '—';
+    $('#voice-selected-id').textContent = v.id;
+    const cat = $('#voice-cat');
+    cat.textContent = v.category || '';
+    cat.hidden = !v.category;
+    $('#voice-copy-id').textContent = v.id;
+    $('#voice-copy-row').hidden = false;
+    play.disabled = false;
+  }
+
+  async function playVoice() {
+    if (!state.voiceSelected) return;
+    const text = $('#voice-text').value.trim() || '你好，这是音色试听。';
+    const btn = $('#voice-play');
+    btn.disabled = true;
+    btn.textContent = '合成中…';
+    try {
+      const res = await fetch('/panel/api/voices/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + state.key },
+        body: JSON.stringify({ voice: state.voiceSelected, text }),
+      });
+      if (!res.ok) {
+        let msg = 'HTTP ' + res.status;
+        try {
+          const j = await res.json();
+          msg = (j.error && (j.error.message || j.error.code)) || msg;
+        } catch { /* 非 JSON 错误体 */ }
+        if (res.status === 401) { showGate(); return; }
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      if (state.voiceURL) URL.revokeObjectURL(state.voiceURL);
+      state.voiceURL = URL.createObjectURL(blob);
+      const audio = $('#voice-audio');
+      audio.hidden = false;
+      audio.src = state.voiceURL;
+      audio.play().catch(() => { /* 浏览器拦截自动播放时保留控件 */ });
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '合成并播放';
+    }
+  }
+
+  $('#refresh-api').addEventListener('click', () => loadApiDocs(true));
+  $('#api-search').addEventListener('input', () => {
+    const list = filteredApi();
+    if (!list.some((e) => e.id === state.apiSelected)) {
+      state.apiSelected = list.length ? list[0].id : '';
+      renderApiDetail();
+    }
+    renderApiNav();
+  });
+  $('#refresh-voices').addEventListener('click', () => loadVoices(true));
+  $('#voice-search').addEventListener('input', renderVoiceTable);
+  $('#voice-play').addEventListener('click', playVoice);
+  $('#voice-copy').addEventListener('click', () => copyText($('#voice-copy-id').textContent));
 
   // ---------- 启动 ----------
 

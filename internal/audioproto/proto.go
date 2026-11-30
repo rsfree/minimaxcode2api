@@ -23,53 +23,11 @@ import "strings"
 
 // ---------- 音色 ----------
 
-// openAIVoices 是 OpenAI 预置音色名 → MiniMax 预置 voice_id 的近似映射。
-//
-// 为什么只能"近似"：OpenAI 没有公开这 13 个音色的声学参数，能对齐的只有
-// 性别、年龄感与语调（如 onyx 低沉男声、nova 清亮女声）。这里挑的是上游
-// 8 个基础预置音色（male-qn-* / female-*）及其 -jingpin 变体，中文场景下
-// 稳定可用；调用方要精确音色时直接传 voice_id（会原样透传，不走本表）。
-//
-// 键必须小写：OpenAI 客户端常把音色名转小写，客户端手写时又可能首字母大写。
-var openAIVoices = map[string]string{
-	"alloy":   "male-qn-qingse",           // 中性、年轻；同时是上游默认音色
-	"echo":    "male-qn-jingying",         // 清晰男声
-	"fable":   "male-qn-jingying-jingpin", // 叙述感男声（beta）
-	"onyx":    "male-qn-badao",            // 低沉、权威
-	"ash":     "male-qn-daxuesheng",       // 年轻男声
-	"verse":   "male-qn-qingse-jingpin",   // 通用男声
-	"ballad":  "male-qn-badao-jingpin",    // 温暖男声
-	"nova":    "female-shaonv",            // 清亮女声
-	"shimmer": "female-tianmei",           // 柔和女声
-	"sage":    "female-yujie",             // 沉静女声
-	"coral":   "female-chengshu",          // 温暖成熟女声
-	"marin":   "female-shaonv-jingpin",    // 2026 新增自然女声
-	"cedar":   "male-qn-jingying-jingpin", // 2026 新增自然男声
-}
+// 本部署不做 OpenAI 音色名映射：voice 只接受上游原生 voice_id
+// （GET /v1/voices，327 个预置 + 可用克隆音色）。
+// 传 "alloy"/"nova" 这类 OpenAI 名称会被上游当成未知 id 处理，网关不代为翻译。
 
-// ResolveVoice 把 voice 字段解析成上游 voice_id。
-//
-// 命中 OpenAI 别名时第二个返回值为 true；未命中的一律原样透传 —— 上游有
-// 327 个预置音色且可能存在克隆音色，网关不做白名单校验。
-func ResolveVoice(name string) (id string, mapped bool) {
-	n := strings.TrimSpace(name)
-	if n == "" {
-		return "", false
-	}
-	if id, ok := openAIVoices[strings.ToLower(n)]; ok {
-		return id, true
-	}
-	return n, false
-}
-
-// OpenAIVoices 返回别名表的副本（供文档/测试/能力接口使用）。
-func OpenAIVoices() map[string]string {
-	out := make(map[string]string, len(openAIVoices))
-	for k, v := range openAIVoices {
-		out[k] = v
-	}
-	return out
-}
+// ---------- speech 参数面 ----------
 
 // ---------- speech 参数面 ----------
 

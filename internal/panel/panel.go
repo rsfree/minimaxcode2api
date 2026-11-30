@@ -17,6 +17,7 @@ import (
 
 	"github.com/linguo2625469/minimaxcode2api/internal/config"
 	"github.com/linguo2625469/minimaxcode2api/internal/convert"
+	"github.com/linguo2625469/minimaxcode2api/internal/media"
 	"github.com/linguo2625469/minimaxcode2api/internal/modelcat"
 	"github.com/linguo2625469/minimaxcode2api/internal/oauth"
 	"github.com/linguo2625469/minimaxcode2api/internal/pool"
@@ -51,6 +52,9 @@ type Deps struct {
 
 	// 以下由 server 注入：面板只做展示，业务逻辑（token 刷新、上游查询、
 	// 领取签到）留在 server —— 面板再造一份必然和主链路分叉。
+	Voices       func(ctx context.Context) ([]media.Voice, error)
+	VoicePreview func(ctx context.Context, voice, text string) ([]byte, string, error)
+
 	VideoTasks     *videotask.Store
 	SigninStatus   func(ctx context.Context, accountID string) ([]signin.Result, error)
 	SigninAccounts func(ctx context.Context, accountID string) ([]signin.Result, error)
@@ -100,6 +104,12 @@ func (p *Panel) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST /panel/api/tasks/{id}/delete", p.authed(p.taskDelete))
 	mux.HandleFunc("GET /panel/api/signin", p.authed(p.signinStatus))
 	mux.HandleFunc("POST /panel/api/signin", p.authed(p.signinClaim))
+
+	// 接口文档与音色（调试/应用）：文档是 apidocs.go 的只读投影，
+	// 音色与试听走 server 注入的媒体链路，面板不碰凭据。
+	mux.HandleFunc("GET /panel/api/endpoints", p.authed(p.endpoints))
+	mux.HandleFunc("GET /panel/api/voices", p.authed(p.voices))
+	mux.HandleFunc("POST /panel/api/voices/preview", p.authed(p.voicePreview))
 }
 
 // ---------- 鉴权 ----------

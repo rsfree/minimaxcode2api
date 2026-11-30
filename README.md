@@ -685,8 +685,8 @@ curl $BASE/v1/audio/capabilities -H "Authorization: Bearer $KEY"
 `verbose_json` 只输出有真实数据的字段：`{"task":"transcribe","text":"..."}`，
 不附 `segments` / `language` / `duration` / `words`。
 
-音色：13 个 OpenAI 别名（近似映射）+ 327 个原生 `voice_id` 直传，
-完整清单见 [`docs/voice-list.md`](docs/voice-list.md)。
+音色：**只接受原生 `voice_id`**（当前 327 个，完整清单见
+[`docs/voice-list.md`](docs/voice-list.md)）；不做 OpenAI 别名映射。
 
 ### 与 audio-adapter 规范的对齐
 
@@ -855,7 +855,7 @@ internal/upstream/   上游客户端（Anthropic Messages）
 internal/media/      媒体网关客户端（/mavis/api/v1/mcp/*，业务码在 body 里）
                      └ result.go：出参候选键提取（认不出就报错，不猜结构）
 internal/convert/    OpenAI ⇄ Anthropic 协议转换（请求/响应/流式）
-internal/audioproto/ OpenAI 音频协议：音色映射、response_format / speed 收敛（纯函数）
+internal/audioproto/ OpenAI 音频协议：能力声明、格式/语速/扩展字段校验（纯函数）
 internal/imageproto/ OpenAI 图像协议：canonical 折叠 + 上游槽位映射（纯函数）
 internal/videoproto/ 异步视频协议：canonical 折叠 + 六态收敛（纯函数）
 internal/videotask/  视频任务快照（落盘，重启可查）

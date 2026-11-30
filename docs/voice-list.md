@@ -1,27 +1,11 @@
 # TTS 音色全量清单（327）
 
-> 数据源：生产 `GET /v1/voices`（上游 `get_voice_list`），生成时间 2026-11-24 04:24 +08:00。
+> 数据源：生产 `GET /v1/voices`（上游 `get_voice_list`），生成时间 2026-11-30 12:00 +08:00。
 
 > 刷新：`curl -H "Authorization: Bearer $KEY" https://minimaxcode.1task.cn/v1/voices`
 
+> **voice 只接受这里的原生 id；本部署不做 OpenAI 别名映射（alloy / nova 等不可用）。**
 
-## OpenAI 音色名映射（13）
-
-| OpenAI | MiniMax voice_id | 上游名称 |
-|---|---|---|
-| `alloy` | `male-qn-qingse` | 青涩青年音色 |
-| `echo` | `male-qn-jingying` | 精英青年音色 |
-| `fable` | `male-qn-jingying-jingpin` | 精英青年音色-beta |
-| `onyx` | `male-qn-badao` | 霸道青年音色 |
-| `ash` | `male-qn-daxuesheng` | 青年大学生音色 |
-| `verse` | `male-qn-qingse-jingpin` | 青涩青年音色-beta |
-| `ballad` | `male-qn-badao-jingpin` | 霸道青年音色-beta |
-| `cedar` | `male-qn-jingying-jingpin` | 精英青年音色-beta |
-| `nova` | `female-shaonv` | 少女音色 |
-| `shimmer` | `female-tianmei` | 甜美女性音色 |
-| `sage` | `female-yujie` | 御姐音色 |
-| `coral` | `female-chengshu` | 成熟女性音色 |
-| `marin` | `female-shaonv-jingpin` | 少女音色-beta |
 
 ## 核心预置（16）
 

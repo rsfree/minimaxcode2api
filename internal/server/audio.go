@@ -185,7 +185,8 @@ func (s *Server) handleSpeech(w http.ResponseWriter, r *http.Request) {
 	}
 
 	payload := map[string]any{"text": text}
-	voiceID, mappedVoice := audioproto.ResolveVoice(req.Voice.ID)
+	// 只接受原生 voice_id：不做 OpenAI 别名映射（用户 2026-11-24 明确要求）。
+	voiceID := strings.TrimSpace(req.Voice.ID)
 	payload["voice_id"] = voiceID
 	if speed > 0 {
 		payload["speed"] = speed
@@ -232,9 +233,6 @@ func (s *Server) handleSpeech(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("X-MiniMax-Format", audioproto.FormatMP3)
 	h.Set("X-MiniMax-Voice", voiceID)
-	if mappedVoice {
-		h.Set("X-MiniMax-Voice-Alias", strings.TrimSpace(req.Voice.Raw))
-	}
 
 	if streamFormat == "sse" {
 		// 网关扩展：上游只给完整 mp3，这里按 OpenAI 的 speech.audio.delta 分片下发。
@@ -569,9 +567,9 @@ func (s *Server) handleAudioCapabilities(w http.ResponseWriter, r *http.Request)
 				"note": "上游忽略 model；任意非空字符串都走同一模型",
 			},
 			"voices": map[string]any{
-				"openai":             audioproto.OpenAIVoices(),
-				"native_passthrough": true,
-				"list_endpoint":      "/v1/voices",
+				"native_only":   true,
+				"list_endpoint": "/v1/voices",
+				"note":          "只接受原生 voice_id；不做 OpenAI 别名映射",
 			},
 			"input":            map[string]any{"max_chars": audioproto.MaxSpeechInput},
 			"response_formats": []string{audioproto.FormatMP3},

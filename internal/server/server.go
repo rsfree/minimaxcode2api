@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/linguo2625469/minimaxcode2api/internal/config"
+	"github.com/linguo2625469/minimaxcode2api/internal/media"
 	"github.com/linguo2625469/minimaxcode2api/internal/modelcat"
 	"github.com/linguo2625469/minimaxcode2api/internal/negcache"
 	"github.com/linguo2625469/minimaxcode2api/internal/oauth"
@@ -31,7 +32,7 @@ import (
 
 // Version 网关版本。发布流水线会把它写回成与 tag 一致的值（见 release.yml 的 bump 步骤），
 // 所以这里必须保持 `const Version = "x.y.z"` 的单一写法，别改成 var 或加构建期注入。
-const Version = "0.6.10"
+const Version = "0.6.11"
 
 // Server 网关主对象。
 type Server struct {
@@ -67,6 +68,11 @@ type Server struct {
 	// 套餐 / 积分 / 窗口：另一组池子，独立缓存（见 quota.go 的 PlanForAccount）。
 	planMu    sync.Mutex
 	planCache map[string]planEntry
+
+	// 面板「音色」页的列表缓存：上游 get_voice_list 有 327 条，没必要每次刷新都打。
+	voiceMu      sync.Mutex
+	voiceCache   []media.Voice
+	voiceCacheAt time.Time
 
 	// fetchAllowPrivate 关掉对外出站下载的 SSRF 内网拦截。
 	// 只给测试用（httptest 起在 127.0.0.1），生产永远为零值。

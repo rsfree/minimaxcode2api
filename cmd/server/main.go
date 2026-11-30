@@ -73,6 +73,10 @@ func main() {
 		Quota:   srv.ImageQuotaForAccount,
 		Plan:    srv.PlanForAccount,
 
+		// 面板的接口调试：音色列表与试听走主链路的媒体调用（含选号/刷新/错误映射）。
+		Voices:       srv.PanelVoices,
+		VoicePreview: srv.PanelVoicePreview,
+
 		VideoTasks:     srv.VideoTasks,
 		SigninStatus:   srv.SigninStatus,
 		SigninAccounts: srv.SigninAccounts,

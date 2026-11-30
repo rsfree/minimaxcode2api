@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -129,13 +130,13 @@ func parseSSE(t *testing.T, raw []byte) []struct {
 
 // ---------- speech ----------
 
-func TestSpeechMapsOpenAIVoice(t *testing.T) {
+func TestSpeechUsesNativeVoice(t *testing.T) {
 	var mu sync.Mutex
 	var got map[string]any
 	f := newFixture(t, fakeAudioServer(t, &mu, &got), "tok1")
 
 	resp, raw := f.post(t, "/v1/audio/speech",
-		`{"model":"tts-1","voice":"onyx","input":"你好"}`)
+		`{"model":"tts-1","voice":"female-shaonv","input":"你好"}`)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("状态码 = %d，期望 200，body=%s", resp.StatusCode, raw)
 	}
@@ -145,18 +146,15 @@ func TestSpeechMapsOpenAIVoice(t *testing.T) {
 	if v := resp.Header.Get("X-MiniMax-Format"); v != "mp3" {
 		t.Fatalf("X-MiniMax-Format = %q，期望 mp3", v)
 	}
-	if v := resp.Header.Get("X-MiniMax-Voice"); v != "male-qn-badao" {
-		t.Fatalf("X-MiniMax-Voice = %q，期望 male-qn-badao（onyx 的映射）", v)
-	}
-	if v := resp.Header.Get("X-MiniMax-Voice-Alias"); v != "onyx" {
-		t.Fatalf("X-MiniMax-Voice-Alias = %q，期望 onyx", v)
+	if v := resp.Header.Get("X-MiniMax-Voice"); v != "female-shaonv" {
+		t.Fatalf("X-MiniMax-Voice = %q，期望 female-shaonv（原样透传）", v)
 	}
 
 	mu.Lock()
 	payload := got
 	mu.Unlock()
-	if payload["voice_id"] != "male-qn-badao" {
-		t.Fatalf("上游 voice_id = %v，期望 male-qn-badao", payload["voice_id"])
+	if payload["voice_id"] != "female-shaonv" {
+		t.Fatalf("上游 voice_id = %v，期望 female-shaonv", payload["voice_id"])
 	}
 	if _, ok := payload["speed"]; ok {
 		t.Fatalf("未指定 speed 时不该传 speed，得到 %v", payload["speed"])
@@ -187,7 +185,7 @@ func TestSpeechVoiceObject(t *testing.T) {
 	f := newFixture(t, fakeAudioServer(t, &mu, &got), "tok1")
 
 	resp, raw := f.post(t, "/v1/audio/speech",
-		`{"model":"tts-1","voice":{"id":"Nova"},"input":"hi"}`)
+		`{"model":"tts-1","voice":{"id":"female-shaonv"},"input":"hi"}`)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("状态码 = %d，body=%s", resp.StatusCode, raw)
 	}
@@ -608,7 +606,7 @@ func TestAudioCapabilities(t *testing.T) {
 			} `json:"speed"`
 			Instructions bool `json:"instructions"`
 			Voices       struct {
-				OpenAI map[string]string `json:"openai"`
+				NativeOnly bool `json:"native_only"`
 			} `json:"voices"`
 		} `json:"speech"`
 		Transcription struct {
@@ -629,8 +627,8 @@ func TestAudioCapabilities(t *testing.T) {
 	if out.Speech.Instructions {
 		t.Fatal("instructions 应声明为不支持")
 	}
-	if len(out.Speech.Voices.OpenAI) != 13 {
-		t.Fatalf("OpenAI 音色映射数 = %d，期望 13", len(out.Speech.Voices.OpenAI))
+	if !out.Speech.Voices.NativeOnly {
+		t.Fatal("voices.native_only 应为 true（不做 OpenAI 别名映射）")
 	}
 	if _, ok := out.Transcription.UnsupportedFormats["srt"]; !ok {
 		t.Fatal("transcription 应声明 srt 不支持")
@@ -652,5 +650,55 @@ func TestSpeechDoesNotRetryAmbiguousFailure(t *testing.T) {
 	}
 	if n := f.upCalls(); n != 1 {
 		t.Fatalf("上游调用次数 = %d，期望 1（非幂等不重试）", n)
+	}
+}
+
+// 面板的音色列表与试听：走主链路 callMedia，列表有 10 分钟缓存。
+func TestPanelVoicesAndPreview(t *testing.T) {
+	var mu sync.Mutex
+	var got map[string]any
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/mcp/get_voice_list":
+			io.WriteString(w, `{"code":0,"available_voices":[
+				{"voice_id":"female-shaonv","voice_name":"少女音色"},
+				{"voice_id":"male-qn-badao","voice_name":"霸道青年音色"}]}`)
+		case "/mcp/synthesize_speech":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			got = body
+			mu.Unlock()
+			fmt.Fprintf(w, `{"code":0,"output_url":"http://%s/speech.mp3"}`, r.Host)
+		case "/speech.mp3":
+			w.Header().Set("Content-Type", "audio/mpeg")
+			_, _ = w.Write([]byte("ID3preview"))
+		default:
+			http.NotFound(w, r)
+		}
+	}, "tok1")
+
+	vs, err := f.srv.PanelVoices(context.Background())
+	if err != nil || len(vs) != 2 {
+		t.Fatalf("PanelVoices = %d,%v", len(vs), err)
+	}
+	if _, err := f.srv.PanelVoices(context.Background()); err != nil {
+		t.Fatalf("第二次 PanelVoices: %v", err)
+	}
+	if n := f.upCalls(); n != 1 {
+		t.Fatalf("音色列表应命中缓存，上游调用 = %d，期望 1", n)
+	}
+
+	audio, mime, err := f.srv.PanelVoicePreview(context.Background(), "female-shaonv", "你好")
+	if err != nil {
+		t.Fatalf("PanelVoicePreview: %v", err)
+	}
+	if string(audio) != "ID3preview" || mime != "audio/mpeg" {
+		t.Fatalf("试听产物 = %q,%q", audio, mime)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got["voice_id"] != "female-shaonv" || got["text"] != "你好" {
+		t.Fatalf("上游 payload = %v", got)
 	}
 }
