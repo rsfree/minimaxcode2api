@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>MiniMax Code 2 API · 管理台</title>
 <link rel="icon" href="/panel/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/panel/style.css?v=0.7.6">
+<link rel="stylesheet" href="/panel/style.css?v=0.7.7">
 </head>
 <body>
 
@@ -201,6 +201,7 @@
           </label>
           <button id="voice-play" class="btn btn-primary btn-block" disabled>合成并播放</button>
           <audio id="voice-audio" controls hidden></audio>
+          <p class="muted small" id="voice-status" hidden></p>
           <p class="muted small">每次试听都会产生真实 TTS 调用（按字符计费，上限 200 字）。</p>
           <div class="voice-copy" id="voice-copy-row" hidden>
             <code id="voice-copy-id"></code>
@@ -375,6 +376,6 @@
 
 <div id="toast" class="toast" hidden></div>
 
-<script src="/panel/app.js?v=0.7.6"></script>
+<script src="/panel/app.js?v=0.7.7"></script>
 </body>
 </html>

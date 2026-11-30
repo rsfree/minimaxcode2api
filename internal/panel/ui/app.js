@@ -1495,6 +1495,7 @@
 
   function selectVoice(v) {
     state.voiceSelected = v.id;
+    setVoiceStatus('');
     $$('#voice-table tr.voice-row').forEach((tr) => {
       tr.classList.toggle('active', tr.dataset.id === v.id);
     });
@@ -1527,12 +1528,31 @@
     play.disabled = false;
   }
 
+  // 试听状态行：合成结果与播放进度都要可见。
+  // 2026-11-30 的线上故障是"接口 200、页面无声"，只 toast 一次不足以定位，
+  // 所以把「合成成功 / 播放中 / 被拦截 / 解码失败」都写在播放器下面。
+  function setVoiceStatus(text, isErr) {
+    const box = $('#voice-status');
+    if (!box) return;
+    if (!text) {
+      box.hidden = true;
+      box.textContent = '';
+      box.classList.remove('err-text');
+      return;
+    }
+    box.hidden = false;
+    box.textContent = text;
+    box.classList.toggle('err-text', !!isErr);
+  }
+
   async function playVoice() {
     if (!state.voiceSelected) return;
     const text = $('#voice-text').value.trim() || '你好，这是音色试听。';
     const btn = $('#voice-play');
+    const audio = $('#voice-audio');
     btn.disabled = true;
     btn.textContent = '合成中…';
+    setVoiceStatus('');
     try {
       const res = await fetch('/panel/api/voices/preview', {
         method: 'POST',
@@ -1551,11 +1571,24 @@
       const blob = await res.blob();
       if (state.voiceURL) URL.revokeObjectURL(state.voiceURL);
       state.voiceURL = URL.createObjectURL(blob);
-      const audio = $('#voice-audio');
       audio.hidden = false;
+      audio.onloadedmetadata = () => {
+        if (Number.isFinite(audio.duration)) {
+          setVoiceStatus(`已合成 ${audio.duration.toFixed(1)}s（${Math.round(blob.size / 1024)}KB）`);
+        }
+      };
+      audio.onplay = () => setVoiceStatus('播放中…');
+      audio.onended = () => setVoiceStatus('播放结束');
+      audio.onerror = () => setVoiceStatus('音频无法播放：浏览器不支持该编码或媒体被安全策略拦截', true);
       audio.src = state.voiceURL;
-      audio.play().catch(() => { /* 浏览器拦截自动播放时保留控件 */ });
+      try {
+        await audio.play();
+      } catch {
+        // 不是错误：可能是自动播放策略，控件已显示，让用户手动点。
+        setVoiceStatus('已合成，浏览器拦截了自动播放，请点播放器上的播放键');
+      }
     } catch (err) {
+      setVoiceStatus('合成失败：' + err.message, true);
       toast(err.message, true);
     } finally {
       btn.disabled = false;

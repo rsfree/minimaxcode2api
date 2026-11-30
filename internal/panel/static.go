@@ -22,8 +22,12 @@ var faviconSVG []byte
 
 // 严格 CSP：脚本只允许同源文件（页面里没有内联脚本/内联事件），
 // 样式允许内联（进度条宽度、动态色块需要 style="..."），图片允许 data:。
+//
+// media-src 必须显式放行 blob:：音色试听是把 fetch 回来的音频字节
+// createObjectURL 后交给 <audio>，不写这条时 default-src 'none' 会
+// 直接拦掉 blob:，表现为接口 200 但页面无声（2026-11-30 线上实测）。
 const csp = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
-	"connect-src 'self'; img-src 'self' data:; font-src 'self'; " +
+	"connect-src 'self'; img-src 'self' data:; media-src 'self' blob:; font-src 'self'; " +
 	"form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
 
 func setSecurityHeaders(w http.ResponseWriter) {

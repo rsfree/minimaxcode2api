@@ -173,3 +173,18 @@ func TestPanelVoicePreview(t *testing.T) {
 		t.Fatalf("缺 voice 应 400，得到 %d", rr.Code)
 	}
 }
+
+// CSP 必须显式放行 blob: 媒体：试听是把音频字节 createObjectURL 后
+// 交给 <audio>，否则 default-src 'none' 会把 blob: 拦掉，
+// 表现为接口 200 但页面无声（2026-11-30 线上故障）。
+func TestCSPAllowsBlobMedia(t *testing.T) {
+	if !strings.Contains(csp, "media-src") {
+		t.Fatal("CSP 缺少 media-src")
+	}
+	if !strings.Contains(csp, "blob:") {
+		t.Fatal("CSP 的 media-src 未放行 blob:")
+	}
+	if !strings.Contains(csp, "default-src 'none'") {
+		t.Fatal("CSP 的 default-src 兜底被改宽了")
+	}
+}
