@@ -34,10 +34,17 @@ func TestBillingError(t *testing.T) {
 	}
 }
 
-// 计费错误不该并入 Retryable：换号重试通常是同一个 plan 的同一个池。
-func TestBillingNotRetryable(t *testing.T) {
-	e := ParseError(http.StatusPaymentRequired, strings.NewReader(`{"error":{"message":"plan balance has run out"}}`))
-	if e.Retryable() {
-		t.Fatal("402 不应被判为可重试")
+// 402 必须可换号：每个账号是独立订阅，一个欠费不代表整池欠费。
+//
+// 旧口径（"同一个 plan 的同一个池，换号无意义"）只在单账号成立；
+// 2026-12-04 生产实测：3 个账号 2 个欠费，不换号会把本可成功的请求
+// 直接回 402。账号冷却仍由 pool.Failure(id, 402) 负责。
+func TestBillingRetryableAcrossAccounts(t *testing.T) {
+	e := ParseError(http.StatusPaymentRequired, strings.NewReader(`{"error":{"message":"insufficient balance (1008)"}}`))
+	if !e.Retryable() {
+		t.Fatal("402 应允许换号重试（账号维度额度）")
+	}
+	if !e.BillingError() {
+		t.Fatal("402 仍应被识别为计费错误，用于账号冷却")
 	}
 }

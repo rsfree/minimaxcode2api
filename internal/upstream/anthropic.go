@@ -112,6 +112,11 @@ func (e *APIError) Retryable() bool {
 	case e.Status == http.StatusUnauthorized, e.Status == http.StatusForbidden:
 		// 401 = token 失效（刷新/换号），403 = 账号被限制。
 		return true
+	case e.Status == http.StatusPaymentRequired:
+		// 402 是**账号维度**的拒绝（每个账号是独立订阅），且发生在生成之前。
+		// 池里有多个账号时，命中一个欠费账号不代表别的账号也没额度 ——
+		// 换号是安全且必要的；只把该账号交给 pool 做额度冷却。
+		return true
 	default:
 		return false
 	}
@@ -128,8 +133,9 @@ func (e *APIError) AuthError() bool {
 //   - 400 + error.type = insufficient_quota（OpenAI 兼容层常见）
 //   - 200/400 + 文案 "plan balance has run out"
 //
-// 识别它只为一件事：让账号进「额度冷却」。换号重试依然无意义（同一 plan 的
-// 额度是账号维度的），所以不并入 Retryable。
+// 识别它做两件事：让该账号进「额度冷却」（pool.Failure 402），以及
+// 在 Retryable 里允许换号 —— 多账号池里各账号是独立订阅，一个欠费
+// 不代表其余账号欠费。单账号池换号会自然重选回自己，由冷却兜底。
 func (e *APIError) BillingError() bool {
 	if e.Status == http.StatusPaymentRequired {
 		return true

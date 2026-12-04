@@ -582,6 +582,9 @@ func upstreamStatus(err error) (int, string) {
 			return http.StatusBadGateway, "upstream_auth"
 		case apiErr.Status == http.StatusTooManyRequests:
 			return http.StatusTooManyRequests, "upstream_rate_limited"
+		case apiErr.Status == http.StatusPaymentRequired:
+			// 额度/余额拒绝：与图片/视频/音频同口径，别让运维把它看成"请求写错了"。
+			return http.StatusPaymentRequired, "insufficient_quota"
 		case apiErr.Status == http.StatusUnavailableForLegalReasons:
 			// 内容/法务拦截：给客户端一个明确信号（改内容，不是改 key）。
 			return http.StatusUnavailableForLegalReasons, "content_filter"
