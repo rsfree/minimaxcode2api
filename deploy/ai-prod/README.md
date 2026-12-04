@@ -4,22 +4,22 @@
 
 | 项 | 值 |
 |---|---|
-| 机器 | `210.121.44.245`（首尔 AS9848），root + `~/.ssh/id_ed25519_ops` |
-| 服务目录 | `/opt/minimaxcode2api/`（`src/` 源码、`data/` 运行时、`nginx/` 脚本与片段） |
-| 容器 | `minimaxcode2api:0.5.0`，`restart: unless-stopped`，非 root（uid 10001） |
+| 机器 | `210.121.44.245`（首尔 AS9848）；**管理入口 `ssh jump` → `j sh ai-prod "..."`**（本机无 `id_ed25519_ops`，直连会 Permission denied） |
+| 服务目录 | `/opt/minimaxcode2api/`（`data/` 运行时、`nginx/` 脚本与片段、`update.sh` 升级脚本） |
+| 容器 | `ghcr.io/rsfree/minimaxcode2api:${IMAGE_TAG:-0.6.14}`，`restart: unless-stopped`，非 root（uid 10001） |
 | 监听 | **仅回环** `127.0.0.1:39350` → 容器 `7864` |
 | 入口 | 宝塔 nginx：`:80` 一律 301 → `:443` 反代回环 |
 | 证书 | `/www/server/panel/vhost/cert/minimaxcode.1task.cn/`（acme.sh，到期 2027-02-09，自动续期） |
-| 密钥 | `/opt/minimaxcode2api/.env`（600）：`MMX2A_API_KEY` / `MMX2A_ADMIN_PASSWORD` |
+| 密钥 | `/opt/minimaxcode2api/.env`（600）：`MMX2A_API_KEY` / `MMX2A_ADMIN_PASSWORD`；**环境变量优先于 `data/config.json`**，面板里改口令重启后会被覆盖 |
 
 ## 组成
 
 ```
 /opt/minimaxcode2api/
-├── docker-compose.yml        # 本目录同名文件
+├── docker-compose.yml        # 本目录同名文件（image 用 ${IMAGE_TAG:-<当前版本>}）
 ├── .env                      # 生产密钥（600，不入库）
 ├── data/                     # config.json / accounts.json / usage.json / videotasks.json
-├── src/                      # 构建上下文（git archive 解包）
+├── update.sh                 # 一条命令升级/回滚（拉 GHCR 镜像 + 写 IMAGE_TAG + 健康检查）
 └── nginx/
     ├── minimaxcode.1task.cn.conf      # :80 → 301（含 ACME 通道）
     ├── minimaxcode.1task.cn-ssl.conf  # :443 反代（已投到 vhost 目录）
@@ -29,19 +29,20 @@
 
 nginx 侧真正生效的位置是 `/www/server/panel/vhost/nginx/`，`/opt` 下只是仓库副本。
 
-## 从 GHCR 拉镜像（可选，替代节点本地 build）
+## 镜像（GHCR）
 
-发布流水线把镜像推到 `ghcr.io/yuanjie-ai/minimaxcode2api`，一次构建三个 tag：`<version>` / `latest` / `sha-<7位>`。
+发布流水线把镜像推到 `ghcr.io/rsfree/minimaxcode2api`，一次构建三个 tag：`<version>` / `latest` / `sha-<7位>`。
 
-包当前是 **private**，节点拉取前需要一次登录（PAT 需 `read:packages`）：
+包当前**可匿名拉取**（2026-11-21 实测，无需 `docker login`）。若将来改回 private，
+节点需要一次登录（PAT 需 `read:packages`）：
 
 ```bash
-echo "$GHCR_TOKEN" | docker login ghcr.io -u yuanjie-ai --password-stdin
-docker pull ghcr.io/yuanjie-ai/minimaxcode2api:0.6.2
+echo "$GHCR_TOKEN" | docker login ghcr.io -u <github用户> --password-stdin
+docker pull ghcr.io/rsfree/minimaxcode2api:<version>
 ```
 
-把 compose 里的 `build: .` 换成 `image: ghcr.io/yuanjie-ai/minimaxcode2api:0.6.2` 后 `docker compose up -d` 即可。
-包可见性只能在网页上改（组织/账号 Packages 设置），且 **改为 public 不可逆**，不要把它写进 workflow 自动步骤。
+compose 已用 `${IMAGE_TAG:-<当前版本>}` 取 tag；平时升级走 `./update.sh <version>`，
+不要手改 `docker-compose.yml`。包可见性只能在网页上改，且 **public 改回 private 会影响节点拉取**。
 
 ## 首次部署（按序执行）
 
@@ -86,10 +87,12 @@ journalctl 不用看，容器日志已限到 3×20MB
 # 改配置（热生效，不用重启）：改 data/config.json 后 PUT 面板设置，或直接编辑文件后重启容器
 docker restart minimaxcode2api
 
-# 升级：改完代码 push → 服务器重新拉包重建
-git archive --format=tar.gz --prefix=src/ -o /tmp/mmx2a-src.tgz HEAD
-scp ... ; ssh ... 'tar -xzf ... && cd /opt/minimaxcode2api/src && docker build -t minimaxcode2api:<新版本> .'
-# 改 compose 里的 image tag → docker compose up -d（会重建容器，数据在 ./data 挂载里不受影响）
+# 升级 / 回滚（推荐）：拉镜像 + 写 .env 的 IMAGE_TAG + compose up -d + 健康检查
+/opt/minimaxcode2api/update.sh 0.6.15
+/opt/minimaxcode2api/update.sh          # 不带参数：打印当前镜像与用法
+
+# 手工等价：改 compose 的 IMAGE_TAG（或 .env 里的 IMAGE_TAG）→ docker compose up -d
+# 数据在 ./data 挂载里，重建容器不受影响；镜像在 GHCR，不再需要服务器源码目录
 ```
 
 ## 🔴 两个只有实操才会发现的坑
