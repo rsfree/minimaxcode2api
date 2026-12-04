@@ -47,17 +47,25 @@ func nonIdempotentTool(tool string) bool {
 
 // callMedia 选号 → 取新鲜 token → 打媒体网关，按上游语义决定要不要换号。
 //
-// 与文本链路的差别：媒体接口用 body 里的 code 表达业务错误，且 402（计费）
-// 和 400（参数）换号也没用 —— 这两种必须立刻返回，否则会把一次明确的报错
-// 放大成 N 次无效上游调用。
+// 与文本链路的差别：媒体接口用 body 里的 code 表达业务错误；400（参数）
+// 换号也没用，必须立刻返回。402 则不同：它常常是"该账号没有这个模型的权限"
+// （普号未开放），账号对其他工具仍健康，因此按 scope 冷却后换号重试。
 func (s *Server) callMedia(ctx context.Context, tool string, payload any) ([]byte, error) {
+	return s.callMediaScoped(ctx, "tool:"+tool, tool, payload)
+}
+
+// callMediaScoped 同 callMedia，但显式指定 402 的冷却维度。
+//
+// 媒体侧默认按工具（video / image / speech…）区分；视频提交进一步按上游型号
+// 区分（video:MiniMax-H3 与 video:MiniMax-Hailuo 的权限可能不同）。
+func (s *Server) callMediaScoped(ctx context.Context, scope, tool string, payload any) ([]byte, error) {
 	const maxAttempts = 3
 	exclude := map[string]bool{}
 	var lastRaw []byte
 	var lastErr error
 
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		lease, err := s.Pool.Pick(exclude)
+		lease, err := s.Pool.Pick(scope, exclude)
 		if err != nil {
 			if lastErr != nil {
 				return lastRaw, lastErr
@@ -69,7 +77,7 @@ func (s *Server) callMedia(ctx context.Context, tool string, payload any) ([]byt
 		fresh, ferr := s.ensureFresh(ctx, acct, false)
 		if ferr != nil {
 			lease.Release()
-			s.Pool.Failure(acct.ID, http.StatusUnauthorized)
+			s.Pool.Failure(acct.ID, http.StatusUnauthorized, scope)
 			exclude[acct.ID] = true
 			lastErr = ferr
 			continue
@@ -78,7 +86,7 @@ func (s *Server) callMedia(ctx context.Context, tool string, payload any) ([]byt
 		raw, cerr := s.mediaClient().Call(ctx, s.mediaBase(), fresh.AccessToken, tool, payload)
 		lease.Release()
 		if cerr == nil {
-			s.Pool.Success(fresh.ID)
+			s.Pool.Success(fresh.ID, scope)
 			s.Store.TouchUsage(fresh.ID, 0, 0)
 			return raw, nil
 		}
@@ -102,7 +110,7 @@ func (s *Server) callMedia(ctx context.Context, tool string, payload any) ([]byt
 			}
 		}
 		if isMediaErr {
-			// 计费 / 参数 / "稍后再查"：换号无用，重试还可能打乱已计费任务。
+			// 参数 / "稍后再查"：换号无用，重试还可能打乱已计费任务。
 			// 但 raw 要带回去 —— 视频轮询的 503 里带着 status，客户端据它继续轮询。
 			if me.IsContent() {
 				// 内容拦截是请求层面的终态错误：换号只会把同一条 prompt
@@ -110,12 +118,12 @@ func (s *Server) callMedia(ctx context.Context, tool string, payload any) ([]byt
 				return raw, cerr
 			}
 			if me.IsBilling() {
-				// 额度不足是**账号级**状态：必须把该账号打进冷却，否则下一个请求
-				// 立刻又会 Pick 到它，继续 402，直到人工发现。
-				// 仍然立即返回而不换号重试 —— 同一 plan 的额度换号也是同一个池子，
-				// 重试只会多打一次上游。
-				s.Pool.Failure(acct.ID, http.StatusPaymentRequired)
-				return raw, cerr
+				// 402 是账号+模型维度的拒绝（普号未开放某模型也报 402）：
+				// 按 scope 冷却后换号，别把整号的其他工具容量一起冻掉。
+				// 402 发生在生成之前，换号不会重复扣费。
+				s.Pool.Failure(acct.ID, http.StatusPaymentRequired, scope)
+				exclude[acct.ID] = true
+				continue
 			}
 			if me.IsRequest() || me.IsPoll() {
 				return raw, cerr
@@ -124,14 +132,14 @@ func (s *Server) callMedia(ctx context.Context, tool string, payload any) ([]byt
 				// 先对同账号强制刷新再打一次（token 过期最常见）。
 				if refreshed, rerr := s.ensureFresh(ctx, acct, true); rerr == nil {
 					if raw2, e2 := s.mediaClient().Call(ctx, s.mediaBase(), refreshed.AccessToken, tool, payload); e2 == nil {
-						s.Pool.Success(refreshed.ID)
+						s.Pool.Success(refreshed.ID, scope)
 						s.Store.TouchUsage(refreshed.ID, 0, 0)
 						return raw2, nil
 					}
 				}
-				s.Pool.Failure(acct.ID, http.StatusUnauthorized)
+				s.Pool.Failure(acct.ID, http.StatusUnauthorized, scope)
 			} else {
-				s.Pool.Failure(acct.ID, me.HTTPStatus)
+				s.Pool.Failure(acct.ID, me.HTTPStatus, scope)
 			}
 		}
 		exclude[acct.ID] = true
@@ -152,6 +160,10 @@ func writeMediaError(w http.ResponseWriter, err error) {
 	if errors.Is(err, pool.ErrAllBusy) {
 		w.Header().Set("Retry-After", "5")
 		writeOpenAIError(w, http.StatusTooManyRequests, "all_accounts_busy", err.Error())
+		return
+	}
+	if errors.Is(err, pool.ErrAllBilling) {
+		writeOpenAIError(w, http.StatusPaymentRequired, "insufficient_quota", err.Error())
 		return
 	}
 	status := media.StatusOf(err)

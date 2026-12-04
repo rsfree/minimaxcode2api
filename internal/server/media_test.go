@@ -312,9 +312,9 @@ func TestBillingHintMatchesUpstream(t *testing.T) {
 	}
 }
 
-// 402 之后必须把该账号打入冷却：同一个客户端再请求，应该换到另一个账号，
-// 而不是继续撞同一面墙（这正是「额度临时不足」时最容易踩的坑）。
-func TestImagesBillingCoolsAccount(t *testing.T) {
+// 402 之后：同一次请求内换号重试；且该账号在**该工具**上进入冷却，
+// 后续请求不会再撞它。（其他模型/工具不受影响，见 pool 的 scope 单测。）
+func TestImagesBillingRetriesAndCoolsScope(t *testing.T) {
 	var mu sync.Mutex
 	calls := 0
 	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -332,21 +332,26 @@ func TestImagesBillingCoolsAccount(t *testing.T) {
 	}, "tok1", "tok2")
 
 	resp1, raw1 := f.post(t, "/v1/images/generations", `{"prompt":"x"}`)
-	if resp1.StatusCode != http.StatusPaymentRequired {
-		t.Fatalf("首个请求状态码 = %d，期望 402，body=%s", resp1.StatusCode, raw1)
-	}
-
-	resp2, raw2 := f.post(t, "/v1/images/generations", `{"prompt":"x"}`)
-	if resp2.StatusCode != http.StatusOK {
-		t.Fatalf("第二个请求状态码 = %d，期望 200（应换号成功），body=%s", resp2.StatusCode, raw2)
+	if resp1.StatusCode != http.StatusOK {
+		t.Fatalf("首个请求状态码 = %d，期望 200（402 应换号重试），body=%s", resp1.StatusCode, raw1)
 	}
 
 	hits := f.upHits()
-	if len(hits) < 2 {
-		t.Fatalf("上游只收到 %d 次调用: %v", len(hits), hits)
+	if len(hits) != 2 {
+		t.Fatalf("上游应收到 2 次调用（欠费账号 + 健康账号），实际 %d: %v", len(hits), hits)
 	}
 	if hits[0] == hits[1] {
-		t.Fatalf("额度不足后仍打到同一账号(%s)：冷却没生效", hits[0])
+		t.Fatalf("402 后仍打到同一账号(%s)：换号没生效", hits[0])
+	}
+
+	// 第三个请求应直接落到健康账号：欠费账号在该工具 scope 上已冷却。
+	resp2, raw2 := f.post(t, "/v1/images/generations", `{"prompt":"x"}`)
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("第二个请求状态码 = %d，期望 200，body=%s", resp2.StatusCode, raw2)
+	}
+	hits = f.upHits()
+	if len(hits) != 3 || hits[2] != hits[1] {
+		t.Fatalf("冷却未生效：调用序列 %v，期望第 3 次仍是健康账号 %s", hits, hits[1])
 	}
 }
 
@@ -421,7 +426,7 @@ func TestImagesAllCoolingFailsFast(t *testing.T) {
 		t.Errorf("全冷却时不该打到上游")
 	}, "tok1")
 
-	f.srv.Pool.Failure("acct-0", http.StatusTooManyRequests)
+	f.srv.Pool.Failure("acct-0", http.StatusTooManyRequests, "")
 
 	begin := time.Now()
 	resp, raw := f.post(t, "/v1/images/generations", `{"prompt":"x"}`)

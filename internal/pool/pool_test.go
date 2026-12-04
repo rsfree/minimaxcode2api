@@ -27,6 +27,21 @@ func newTestPool(t *testing.T, ids ...string) (*Pool, *config.Config) {
 	return New(holder, st), cfg
 }
 
+// scopeLeft 读该账号在某个计费单元上的剩余 402 冷却时长。
+func scopeLeft(p *Pool, id, scope string) time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s, ok := p.state[id]
+	if !ok {
+		return 0
+	}
+	b := s.billing[scope]
+	if b == nil {
+		return 0
+	}
+	return time.Until(b.until)
+}
+
 // cooldownLeft 读该账号剩余冷却时长（同包测试可直接看 state）。
 func cooldownLeft(p *Pool, id string) time.Duration {
 	p.mu.Lock()
@@ -38,31 +53,68 @@ func cooldownLeft(p *Pool, id string) time.Duration {
 	return time.Until(s.cooldownUntil)
 }
 
-// 402（额度不足）必须让账号进冷却，且时长按「额度」口径走，不是 5xx 的 30 秒。
-//
-// 这是曾经的缺口：402 走 default 分支，只累积 failures，账号照常被选中，
-// 于是每个请求都撞同一面墙，直到人工发现。
-func TestBillingFailureCoolsAccount(t *testing.T) {
+// 没有模型上下文的 402 仍按整号冷却（兼容路径）。
+func TestBillingFailureCoolsAccountWithoutScope(t *testing.T) {
 	p, cfg := newTestPool(t, "a1")
 	want := cfg.Pool.CooldownBilling.Std()
 
-	p.Failure("a1", 402)
+	p.Failure("a1", 402, "")
 	got := cooldownLeft(p, "a1")
 	if got < want-time.Second || got > want+time.Second {
 		t.Fatalf("402 冷却 = %v，期望约 %v", got, want)
 	}
 
 	// 冷却中的账号不能再被选中。
-	if _, err := p.Pick(nil); err != ErrAllBusy {
+	if _, err := p.Pick("", nil); err != ErrAllBusy {
 		t.Fatalf("冷却中应返回 ErrAllBusy，实际 %v", err)
 	}
 }
 
-// 连续 402 指数退避并封顶；一次成功立刻清零。
-func TestBillingBackoffAndReset(t *testing.T) {
+// 402 必须按模型冷却：普号未开放 M4 时，账号的 M3 容量不能一起被冻掉。
+func TestBillingScopeDoesNotFreezeOtherModels(t *testing.T) {
+	p, _ := newTestPool(t, "a1")
+
+	p.Failure("a1", 402, "minimax-m4")
+	if _, err := p.Pick("minimax-m4", nil); err != ErrAllBilling {
+		t.Fatalf("M4 应返回 ErrAllBilling（无额度/权限，不是忙），实际 %v", err)
+	}
+	lease, err := p.Pick("minimax-m3", nil)
+	if err != nil {
+		t.Fatalf("M3 不该受 M4 的 402 影响: %v", err)
+	}
+	lease.Release()
+
+	// 该模型成功一次只清自己的冷却。
+	p.Success("a1", "minimax-m4")
+	lease, err = p.Pick("minimax-m4", nil)
+	if err != nil {
+		t.Fatalf("成功后 M4 应恢复: %v", err)
+	}
+	lease.Release()
+}
+
+// 全部账号都被同一模型 402 拒过：返回 ErrAllBilling，而不是当成"忙"回 429。
+func TestPickAllScopeCooledReturnsBilling(t *testing.T) {
+	p, _ := newTestPool(t, "a1", "a2")
+
+	p.Failure("a1", 402, "minimax-m4")
+	p.Failure("a2", 402, "minimax-m4")
+
+	if _, err := p.Pick("minimax-m4", nil); err != ErrAllBilling {
+		t.Fatalf("M4 应返回 ErrAllBilling，实际 %v", err)
+	}
+	// 同一批账号跑 M3 仍然可用：402 只冻了 M4。
+	lease, err := p.Pick("minimax-m3", nil)
+	if err != nil {
+		t.Fatalf("M3 不该被 M4 的 402 影响: %v", err)
+	}
+	lease.Release()
+}
+
+// 同一模型的连续 402 指数退避并封顶；一次成功立刻清零该 scope。
+func TestBillingScopeBackoffAndReset(t *testing.T) {
 	p, cfg := newTestPool(t, "a1")
 	base := cfg.Pool.CooldownBilling.Std()
-	// 上限是「较长时间跨度」的保护，不能反过来比 base 还短。
 	maxD := cfg.Pool.CooldownBillingMax.Std()
 	if maxD < base {
 		t.Fatalf("CooldownBillingMax(%v) 小于 CooldownBilling(%v)", maxD, base)
@@ -70,28 +122,27 @@ func TestBillingBackoffAndReset(t *testing.T) {
 
 	steps := []time.Duration{base, 2 * base, 4 * base, 8 * base}
 	for i, want := range steps {
-		p.Failure("a1", 402)
+		p.Failure("a1", 402, "minimax-m4")
 		capped := want
 		if capped > maxD {
 			capped = maxD
 		}
-		got := cooldownLeft(p, "a1")
+		got := scopeLeft(p, "a1", "minimax-m4")
 		if got < capped-time.Second || got > capped+time.Second {
 			t.Fatalf("第 %d 次 402 冷却 = %v，期望约 %v", i+1, got, capped)
 		}
 	}
 
-	// 一直失败也不会超过上限。
 	for i := 0; i < 10; i++ {
-		p.Failure("a1", 402)
+		p.Failure("a1", 402, "minimax-m4")
 	}
-	if got := cooldownLeft(p, "a1"); got > maxD+time.Second {
+	if got := scopeLeft(p, "a1", "minimax-m4"); got > maxD+time.Second {
 		t.Fatalf("冷却超过上限: %v > %v", got, maxD)
 	}
 
-	p.Success("a1")
-	if got := cooldownLeft(p, "a1"); got > time.Second {
-		t.Fatalf("成功后应清冷却，实际还剩 %v", got)
+	p.Success("a1", "minimax-m4")
+	if got := scopeLeft(p, "a1", "minimax-m4"); got > time.Second {
+		t.Fatalf("成功后应清该模型冷却，实际还剩 %v", got)
 	}
 }
 
@@ -101,22 +152,29 @@ func TestBillingBackoffAndReset(t *testing.T) {
 func TestBillingAndRateLimitStagesIndependent(t *testing.T) {
 	p, cfg := newTestPool(t, "a1")
 
-	p.Failure("a1", 429)
-	p.Failure("a1", 402)
+	p.Failure("a1", 429, "")
+	p.Failure("a1", 402, "minimax-m4")
 
 	p.mu.Lock()
 	s := p.state["a1"]
 	stage429, stage402 := s.cooldownStage, s.billingStage
+	scopeStage := 0
+	if b := s.billing["minimax-m4"]; b != nil {
+		scopeStage = b.stage
+	}
 	p.mu.Unlock()
 
-	if stage429 != 1 || stage402 != 1 {
-		t.Fatalf("阶梯计数 = 429:%d 402:%d，都应为 1", stage429, stage402)
+	if stage429 != 1 || stage402 != 0 || scopeStage != 1 {
+		t.Fatalf("阶梯计数 = 429:%d 全局402:%d M4:%d，期望 1/0/1", stage429, stage402, scopeStage)
 	}
 
-	// 冷却取两者较大值：402 的 5 分钟 > 429 的 1 分钟。
-	want := cfg.Pool.CooldownBilling.Std()
+	// 429 是整号冷却（取 429 的 base）；402 只冷却 M4。
+	want := cfg.Pool.Cooldown429.Std()
 	if got := cooldownLeft(p, "a1"); got < want-time.Second || got > want+time.Second {
-		t.Fatalf("冷却 = %v，应取 402 的 %v", got, want)
+		t.Fatalf("整号冷却 = %v，应为 429 的 %v", got, want)
+	}
+	if got := scopeLeft(p, "a1", "minimax-m4"); got < cfg.Pool.CooldownBilling.Std()-time.Second {
+		t.Fatalf("M4 冷却 = %v，应约 %v", got, cfg.Pool.CooldownBilling.Std())
 	}
 }
 

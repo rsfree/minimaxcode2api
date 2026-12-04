@@ -482,6 +482,14 @@
       else if (a.expired) tdState.appendChild(el('span', 'badge warn', 'token 过期'));
       else if (a.last_error) tdState.appendChild(el('span', 'badge err', '异常'));
       else tdState.appendChild(el('span', 'badge ok', '可用'));
+      // 402 是账号+模型维度的：整号可用不代表所有模型都能用（普号未开放 M4）。
+      if (a.billing && Object.keys(a.billing).length) {
+        const parts = Object.entries(a.billing)
+          .sort((x, y) => y[1] - x[1])
+          .slice(0, 3)
+          .map(([scope, left]) => scope.replace(/^(tool|video):/, '') + ' 冷却 ' + fmtLeft(left));
+        tdState.appendChild(el('div', 'muted small nowrap', parts.join(' · ')));
+      }
       tr.appendChild(tdState);
 
       // 账号

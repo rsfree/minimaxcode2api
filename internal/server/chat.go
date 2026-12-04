@@ -97,7 +97,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, apiErr, err := s.doUpstream(r.Context(), body, req.Stream)
+	res, apiErr, err := s.doUpstream(r.Context(), body, req.Stream, model)
 	if err != nil {
 		status, code := upstreamStatus(err)
 		msg := err.Error()

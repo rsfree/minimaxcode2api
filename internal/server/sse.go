@@ -129,15 +129,18 @@ type upstreamResult struct {
 // 重试边界：
 //   - 401/403 先对**同一个账号**强制刷新 token 再打一次（token 过期是最常见原因）；
 //   - 429/5xx/网络错误：冷却该账号，换下一个号；
-//   - 400 这类请求本身的问题不换号（换号也一样失败），直接把上游错误透回去。
-func (s *Server) doUpstream(ctx context.Context, body []byte, stream bool) (*upstreamResult, *upstream.APIError, error) {
+//   - 400 这类请求本身的问题不换号（换号也一样失败），直接把上游错误透回去；
+//   - 402 是账号+模型维度的拒绝（普号未开放某模型也报 402），按 model 冷却并换号。
+//
+// model 是**对外规范模型 id**（别名已归一），用于池的按模型冷却与重试。
+func (s *Server) doUpstream(ctx context.Context, body []byte, stream bool, model string) (*upstreamResult, *upstream.APIError, error) {
 	const maxAttempts = 3
 	exclude := map[string]bool{}
 	var lastErr error
 	var lastAPI *upstream.APIError
 
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		lease, err := s.Pool.Pick(exclude)
+		lease, err := s.Pool.Pick(model, exclude)
 		if err != nil {
 			if lastErr != nil {
 				return nil, lastAPI, lastErr
@@ -158,12 +161,12 @@ func (s *Server) doUpstream(ctx context.Context, body []byte, stream bool) (*ups
 			resp, err = s.Up.Do(ctx, acct.AccessToken, body, stream)
 			if err != nil {
 				lastErr = err
-				s.Pool.Failure(acct.ID, 0)
+				s.Pool.Failure(acct.ID, 0, model)
 				resp = nil
 				break
 			}
 			if resp.StatusCode == 200 {
-				s.Pool.Success(acct.ID)
+				s.Pool.Success(acct.ID, model)
 				return &upstreamResult{Resp: resp, Acct: acct, Lease: lease, Attempts: attempt + 1}, nil, nil
 			}
 			apiErr := upstream.ParseError(resp.StatusCode, resp.Body)
@@ -181,7 +184,7 @@ func (s *Server) doUpstream(ctx context.Context, body []byte, stream bool) (*ups
 			if apiErr.BillingError() && failStatus != http.StatusPaymentRequired {
 				failStatus = http.StatusPaymentRequired
 			}
-			s.Pool.Failure(acct.ID, failStatus)
+			s.Pool.Failure(acct.ID, failStatus, model)
 			s.noteAccountError(acct.ID, apiErr)
 			resp = nil
 			break

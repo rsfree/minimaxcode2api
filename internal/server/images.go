@@ -266,7 +266,7 @@ func (s *Server) synthesizeImage(
 	for {
 		raw, err := s.callMedia(ctx, media.ToolImageSynthesize, payload)
 		if err != nil {
-			if errors.Is(err, pool.ErrAllBusy) && time.Now().Before(waitUntil) && !s.Pool.AllCooling() {
+			if errors.Is(err, pool.ErrAllBusy) && time.Now().Before(waitUntil) && !s.Pool.AllCooling("tool:" + media.ToolImageSynthesize) {
 				if !sleepCtx(ctx, imageBusyPoll) {
 					s.logMedia(r, req.Model, statusClientClosed, start, ctx.Err())
 					return nil, &imageproto.ProtocolError{

@@ -64,7 +64,7 @@ func (s *Server) createVideoTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	respRaw, err := s.callMedia(r.Context(), media.ToolVideoSubmit, payload)
+	respRaw, err := s.callMediaScoped(r.Context(), "video:"+upstreamModel, media.ToolVideoSubmit, payload)
 	if err != nil {
 		s.logMedia(r, req.Model, http.StatusInternalServerError, start, err)
 		writeProtoError(w, protoFromMedia(err))

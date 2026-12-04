@@ -595,6 +595,11 @@ func upstreamStatus(err error) (int, string) {
 			return http.StatusBadGateway, "upstream_error"
 		}
 	}
+	if errors.Is(err, pool.ErrAllBilling) {
+		// 所有账号都拒绝过这个模型（无权限/无额度）：重试没有意义，
+		// 如实回 402，别让客户端按 429 节奏反复退避。
+		return http.StatusPaymentRequired, "insufficient_quota"
+	}
 	if errors.Is(err, pool.ErrNoAccount) {
 		return http.StatusServiceUnavailable, "no_account"
 	}

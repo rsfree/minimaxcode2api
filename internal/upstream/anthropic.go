@@ -113,9 +113,9 @@ func (e *APIError) Retryable() bool {
 		// 401 = token 失效（刷新/换号），403 = 账号被限制。
 		return true
 	case e.Status == http.StatusPaymentRequired:
-		// 402 是**账号维度**的拒绝（每个账号是独立订阅），且发生在生成之前。
-		// 池里有多个账号时，命中一个欠费账号不代表别的账号也没额度 ——
-		// 换号是安全且必要的；只把该账号交给 pool 做额度冷却。
+		// 402 是**账号+模型维度**的拒绝（普号可能只是没开放某模型），且发生在
+		// 生成之前。池里有多个账号时，命中一个无权限账号不代表别的账号也不行 ——
+		// 换号是安全且必要的；该账号的该模型冷却交给 pool 按 scope 处理。
 		return true
 	default:
 		return false

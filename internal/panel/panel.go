@@ -291,6 +291,9 @@ type accountView struct {
 	Inflight     int    `json:"inflight"`
 	Available    bool   `json:"available"`
 	CooldownLeft int64  `json:"cooldown_left_sec"`
+	// Billing 该账号按模型/工具的 402 冷却（剩余秒数），如 {"minimax-m4": 240}。
+	// 整号仍可用，只是这些计费单元暂时不能再打这个账号。
+	Billing map[string]int64 `json:"billing,omitempty"`
 }
 
 // viewOf 把账号实体转成对外视图；凭证只出掩码，明文永远不离开进程。
@@ -321,6 +324,16 @@ func viewOf(a store.Account, snap map[string]pool.Stats, now time.Time) accountV
 		if !s.Available {
 			v.Available = false
 			v.CooldownLeft = int64(time.Until(s.CooldownUntil).Seconds())
+		}
+		for scope, until := range s.Billing {
+			left := int64(time.Until(until).Seconds())
+			if left <= 0 {
+				continue
+			}
+			if v.Billing == nil {
+				v.Billing = map[string]int64{}
+			}
+			v.Billing[scope] = left
 		}
 	}
 	return v
@@ -626,7 +639,7 @@ func (p *Panel) accountTest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	latency := time.Since(start).Milliseconds()
-	p.d.Pool.Success(id)
+	p.d.Pool.Success(id, "")
 	p.d.Store.Update(id, func(x *store.Account) { x.LastError = "" })
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,

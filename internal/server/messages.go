@@ -71,7 +71,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	res, apiErr, err := s.doUpstream(r.Context(), raw, probe.Stream)
+	res, apiErr, err := s.doUpstream(r.Context(), raw, probe.Stream, model)
 	if err != nil {
 		status, _ := upstreamStatus(err)
 		msg := err.Error()

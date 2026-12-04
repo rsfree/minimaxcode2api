@@ -1,7 +1,10 @@
 // Package pool 账号池调度：选号、并发租约、冷却与熔断。
 //
 // 目标只有一个：单个账号出问题时，请求不要跟着一起死。
-// 因此所有失败都要落到"账号维度"的状态上，而不是"请求维度"重试到天荒地老。
+// 因此所有失败都要落到"账号（+计费单元）维度"的状态上，而不是"请求维度"重试到天荒地老。
+//
+// 计费单元（scope）：文本是模型 id，媒体是工具名（视频提交再细到上游型号）。
+// 402 必须按 scope 冷却 —— 普号未开放 M4 不代表它不能跑 M3。
 package pool
 
 import (
@@ -21,6 +24,9 @@ var (
 	ErrNoAccount = errors.New("没有可用账号")
 	// ErrAllBusy 账号都处于冷却或在途上限。
 	ErrAllBusy = errors.New("账号全部冷却或在途已满")
+	// ErrAllBilling 所有账号在该计费单元上都被 402 拒过（无额度/无权限）。
+	// 与 ErrAllBusy 区分：让客户端退避重试没有意义，应如实回 402。
+	ErrAllBilling = errors.New("所有账号在该模型上均无额度或权限")
 )
 
 type state struct {
@@ -29,10 +35,20 @@ type state struct {
 	failures      int
 	// cooldownStage 429 指数退避的阶梯计数，成功一次清零。
 	cooldownStage int
-	// billingStage 402 的阶梯计数。必须与 429 分开：一次频控 + 一次额度不足
-	// 若共用阶梯，第二次就会直接跳到 2 倍，把恢复窗口估得过高。
+	// billingStage 无模型上下文的 402 阶梯计数（兼容路径）。
 	billingStage int
-	lastPick     time.Time
+	// billing 按**计费单元**记录的 402 冷却：键是模型（文本）或工具（媒体）。
+	//
+	// 为什么不能整号冷却：402 常常是"这个账号没有该模型的权限"（普号未开放 M4），
+	// 账号对其他模型完全健康。整号冷却会把 M3 的容量一起误伤。
+	billing  map[string]*billingState
+	lastPick time.Time
+}
+
+// billingState 单个计费单元的 402 冷却与退避阶梯。
+type billingState struct {
+	until time.Time
+	stage int
 }
 
 // Pool 账号池。
@@ -86,7 +102,8 @@ func (l *Lease) Release() {
 }
 
 // Success 记账成功：清失败计数与冷却。
-func (p *Pool) Success(id string) {
+// scope 非空时只清该计费单元的 402 冷却（一次成功证明这个模型的权限/额度是通的）。
+func (p *Pool) Success(id, scope string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if s, ok := p.state[id]; ok {
@@ -94,6 +111,9 @@ func (p *Pool) Success(id string) {
 		s.cooldownStage = 0
 		s.billingStage = 0
 		s.cooldownUntil = time.Time{}
+		if scope != "" {
+			delete(s.billing, scope)
+		}
 	}
 }
 
@@ -112,7 +132,11 @@ func (p *Pool) Cooldown(id string, d time.Duration) {
 }
 
 // Failure 记一次失败并按配置施加冷却；达到阈值触发熔断。
-func (p *Pool) Failure(id string, status int) {
+//
+// scope 是计费单元（文本=模型 id，媒体=工具名）。402 只冷却该 scope：
+// 普号可能只是没有某个模型，账号对其他模型的容量不能一起冻掉。
+// scope 为空时退回整号冷却（兼容无模型上下文的调用方）。
+func (p *Pool) Failure(id string, status int, scope string) {
 	cfg := p.cfg.Load().Pool
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -131,11 +155,25 @@ func (p *Pool) Failure(id string, status int) {
 		p.extendLocked(s, backoff(cfg.Cooldown429.Std(), cfg.Cooldown429Max.Std(), s.cooldownStage))
 
 	case status == 402:
-		// 额度不足（套餐窗口打满 / 积分耗尽）。这是**账号级、有时间跨度**的状态，
-		// 不能按 5xx 的 30 秒处理：那样打满的账号每 30 秒就会被重新选中一次，
-		// 每个请求都拿 402，直到人工发现。
-		s.billingStage++
-		p.extendLocked(s, backoff(cfg.CooldownBilling.Std(), cfg.CooldownBillingMax.Std(), s.billingStage))
+		if scope == "" {
+			// 兼容路径：没有模型上下文时只能整号冷却。
+			s.billingStage++
+			p.extendLocked(s, backoff(cfg.CooldownBilling.Std(), cfg.CooldownBillingMax.Std(), s.billingStage))
+			return
+		}
+		if s.billing == nil {
+			s.billing = map[string]*billingState{}
+		}
+		b := s.billing[scope]
+		if b == nil {
+			b = &billingState{}
+			s.billing[scope] = b
+		}
+		b.stage++
+		until := time.Now().Add(backoff(cfg.CooldownBilling.Std(), cfg.CooldownBillingMax.Std(), b.stage))
+		if until.After(b.until) {
+			b.until = until
+		}
 
 	case status == 401 || status == 403:
 		// token 失效：短冷却，等刷新或人工处理。
@@ -183,7 +221,8 @@ func (p *Pool) extendLocked(s *state, d time.Duration) {
 }
 
 // Pick 选一个账号；exclude 用于同一次请求内的重试换号。
-func (p *Pool) Pick(exclude map[string]bool) (*Lease, error) {
+// scope 非空时，跳过该计费单元处于 402 冷却的账号（其他模型仍然可用）。
+func (p *Pool) Pick(scope string, exclude map[string]bool) (*Lease, error) {
 	cfg := p.cfg.Load()
 	now := time.Now()
 
@@ -202,6 +241,7 @@ func (p *Pool) Pick(exclude map[string]bool) (*Lease, error) {
 	}
 	var cands []cand
 	cooling := 0
+	scopeCooling := 0
 	busy := 0
 	for _, a := range accounts {
 		if a.Disabled || exclude[a.ID] {
@@ -212,6 +252,10 @@ func (p *Pool) Pick(exclude map[string]bool) (*Lease, error) {
 			cooling++
 			continue
 		}
+		if s.coolingFor(scope, now) {
+			scopeCooling++
+			continue
+		}
 		if s.inflight >= cfg.Pool.MaxInFlightAcct {
 			busy++
 			continue
@@ -220,8 +264,14 @@ func (p *Pool) Pick(exclude map[string]bool) (*Lease, error) {
 	}
 	if len(cands) == 0 {
 		switch {
-		case cooling > 0 || busy > 0:
+		case busy > 0:
+			// 还有账号只是忙，等槽位比直接报错更合理。
 			return nil, ErrAllBusy
+		case cooling > 0:
+			return nil, ErrAllBusy
+		case scopeCooling > 0:
+			// 全部账号都被这个模型 402 拒过：不是容量问题，重试也没用。
+			return nil, ErrAllBilling
 		default:
 			return nil, ErrNoAccount
 		}
@@ -270,6 +320,8 @@ type Stats struct {
 	CooldownUntil time.Time `json:"cooldown_until"`
 	Failures      int       `json:"failures"`
 	Available     bool      `json:"available"`
+	// Billing 该账号当前按模型/工具维度的 402 冷却（到期时间）。
+	Billing map[string]time.Time `json:"billing,omitempty"`
 }
 
 // Snapshot 返回每个账号的运行时状态。
@@ -279,24 +331,37 @@ func (p *Pool) Snapshot() map[string]Stats {
 	now := time.Now()
 	out := make(map[string]Stats, len(p.state))
 	for id, s := range p.state {
+		var billing map[string]time.Time
+		for scope, b := range s.billing {
+			if b != nil && now.Before(b.until) {
+				if billing == nil {
+					billing = map[string]time.Time{}
+				}
+				billing[scope] = b.until
+			}
+		}
 		out[id] = Stats{
 			ID:            id,
 			Inflight:      s.inflight,
 			CooldownUntil: s.cooldownUntil,
 			Failures:      s.failures,
 			Available:     !now.Before(s.cooldownUntil),
+			Billing:       billing,
 		}
 	}
 	return out
 }
 
-// AllCooling 报告「没有任何非冷却的可用账号」。
+// AllCooling 报告「没有任何能服务该计费单元的账号」。
 //
 // 用途是给上层的排队逻辑一个刹车：池满分两种——「有人只是忙」等一会儿槽位
 // 就会释放，值得排队；「全在冷却」是账号级故障（429/402/5xx），排队只是把
-// 客户端拖到超时，应当立刻回 429 让它自己退避。返回 false 也可能是池里
-// 一个账号都没有（那是 ErrNoAccount 的范畴），交给 Pick 区分。
-func (p *Pool) AllCooling() bool {
+// 客户端拖到超时，应当立刻回 429 让它自己退避。
+//
+// scope 非空时把"该模型的 402 冷却"也算进去：普号没有 M4 时，M4 请求
+// 不该因为别的模型还有容量就去排队。返回 false 也可能是池里一个账号都没有
+// （那是 ErrNoAccount 的范畴），交给 Pick 区分。
+func (p *Pool) AllCooling(scope string) bool {
 	accounts := p.store.List()
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -305,7 +370,8 @@ func (p *Pool) AllCooling() bool {
 		if a.Disabled {
 			continue
 		}
-		if !now.Before(p.st(a.ID).cooldownUntil) {
+		s := p.st(a.ID)
+		if !now.Before(s.cooldownUntil) && !s.coolingFor(scope, now) {
 			return false
 		}
 	}
@@ -320,5 +386,15 @@ func (p *Pool) Reset(id string) {
 		s.cooldownUntil = time.Time{}
 		s.failures = 0
 		s.cooldownStage = 0
+		s.billing = nil
 	}
+}
+
+// coolingFor 报告该账号是否在指定计费单元上处于 402 冷却。
+func (s *state) coolingFor(scope string, now time.Time) bool {
+	if s == nil || scope == "" {
+		return false
+	}
+	b := s.billing[scope]
+	return b != nil && now.Before(b.until)
 }
