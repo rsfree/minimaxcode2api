@@ -708,6 +708,11 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 	for _, info := range modelcat.All() {
 		add(info.ID, info, true)
 	}
+	cat, catSource, catAt := modelcat.Snapshot()
+	var catUnix int64
+	if !catAt.IsZero() {
+		catUnix = catAt.Unix()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"models":     out,
 		"aliases":    cfg.Models.Aliases,
@@ -715,6 +720,10 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 		"default":    cfg.Defaults.Model,
 		"max_tokens": cfg.Defaults.MaxTokens,
 		"thinking":   cfg.Defaults.ThinkingPolicy,
+		// 清单来源：upstream = 已从上游目录自动同步；builtin = 上游暂不可达，用的是内置快照。
+		"catalog_source":     catSource,
+		"catalog_updated_at": catUnix,
+		"catalog_total":      len(cat),
 	})
 }
 

@@ -76,7 +76,8 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 
 	capability, known := convert.CapabilityOf(model)
 	payload, err := convert.BuildAnthropicRequest(&req, convert.RequestOptions{
-		Model:          model,
+		// 对外 ID 小写，上游要官方写法；响应仍按对外 ID 回写（见下面的 ToOpenAI）。
+		Model:          s.upstreamName(model),
 		MaxTokens:      cfg.Defaults.MaxTokens,
 		ThinkingPolicy: cfg.Defaults.ThinkingPolicy,
 		Capability:     capability,

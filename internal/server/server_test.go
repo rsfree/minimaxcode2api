@@ -397,7 +397,8 @@ func TestMessagesPassthrough(t *testing.T) {
 		raw, _ := io.ReadAll(r.Body)
 		var got map[string]any
 		_ = json.Unmarshal(raw, &got)
-		if got["model"] != "minimax-m3" {
+		if got["model"] != "MiniMax-M3" {
+			// 对外 ID（minimax-m3）在这里必须换成上游官方写法；两者不是同一个字段。
 			w.WriteHeader(http.StatusInternalServerError)
 			fmt.Fprintf(w, `{"error":"model 未改写: %v"}`, got["model"])
 			return

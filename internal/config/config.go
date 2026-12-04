@@ -58,6 +58,10 @@ type Upstream struct {
 	// MediaBaseURL 媒体网关（到 mcp 为止）。留空则由 BaseURL 推导：
 	// .../llm/v1 -> .../mcp，所以切 region 时媒体域名自动跟着走。
 	MediaBaseURL string `json:"media_base_url"`
+	// ModelsURL 模型目录（官方客户端的模型选择器数据源）。
+	// 留空则由 BaseURL 推导：.../llm/v1 -> .../models。同步失败只保留现有清单，
+	// 不影响任何请求路径。
+	ModelsURL string `json:"models_url"`
 	// AnthropicVersion 上游要求的协议版本头。
 	AnthropicVersion string `json:"anthropic_version"`
 	// UserAgent 对齐官方客户端指纹；留空则用内置默认值。

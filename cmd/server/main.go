@@ -60,6 +60,8 @@ func main() {
 	logs := reqlog.New(maxLog)
 
 	srv := server.New(holder, accounts, pl, oc, up, usageTracker, logs)
+	// 模型目录按上游 ttl 自动同步：新模型上线不需要等一次发版。
+	srv.StartCatalogSync()
 	panel.New(panel.Deps{
 		Cfg:     holder,
 		Store:   accounts,

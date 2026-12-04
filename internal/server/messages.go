@@ -61,10 +61,10 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	entry.Model = model
 	entry.Stream = probe.Stream
 
-	// 只改写 model 字段，其余原样保留。
+	// 只改写 model 字段，其余原样保留；对外 ID 在这里换成上游官方型号名。
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err == nil {
-		mv, _ := json.Marshal(model)
+		mv, _ := json.Marshal(s.upstreamName(model))
 		obj["model"] = mv
 		if body, err := json.Marshal(obj); err == nil {
 			raw = body

@@ -319,6 +319,17 @@ func (s *Server) resolveModel(name string) string {
 	return name
 }
 
+// upstreamName 把对外 ID 映射成上游型号名。
+//
+// 对外 ID 全小写（客户端友好，见 0.6.13），上游目录里是 MiniMax-M4 这种官方写法。
+// 两者分开存，避免把"上游大小写不敏感"这种未承诺的行为当成协议的一部分。
+func (s *Server) upstreamName(external string) string {
+	if info, ok := modelcat.ByID(external); ok && info.Upstream != "" {
+		return info.Upstream
+	}
+	return external
+}
+
 // kindOf 返回模型类别。清单外的模型（运维在 models.expose 里自加的）按 chat 处理 ——
 // 这是历史语义：expose 一直是"往对话清单里加模型"的开关。
 func (s *Server) kindOf(model string) string {

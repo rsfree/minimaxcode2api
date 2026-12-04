@@ -23,8 +23,8 @@
 | 签名 | **不需要**。`x-signature = md5(timestamp + 固定盐 + body)` 只作用于 `/matrix` 业务接口；LLM 通道、媒体网关 `/mavis/api/v1/mcp/*`、`/minimax-cloud/api/v1/*`（免费额度、签到）实测都只要 Bearer |
 | 客户端指纹 | 无 `device_id`/`yy`/`params.client` 之类要求，UA 对齐官方即可 |
 | 证书固定 | 主进程无 `setCertificateVerifyProc`/pinning，可直接抓包 |
-| 模型 | `minimax-m3.1-flash`（思考**强制开启**，传 `thinking` 会 400）、`minimax-m3`（可开关） |
-| 上下文 | 两者都是 `context 512000` / `output 128000` |
+| 模型 | 上游目录（`GET .../mavis/api/v1/models`）当前为 `MiniMax-M4`（400K，思考强制）、`MiniMax-M3.1-Flash`（512K，思考强制）、`MiniMax-M3`（512K，可开关）；网关按该目录自动同步 |
+| 上下文 | 随模型不同，以 `GET /v1/models` 的 `context_window` / `max_output` 为准 |
 | OAuth | Device Authorization Grant + PKCE(S256)，`client_id=mcode-public`、`scope=agent.default`、`audience=agent-backend` |
 | 凭据落盘 | `~/.minimax/auth/prod/cn/mcode-public/auth.json`（`accessToken` / `refreshToken` / `expiresAtMs`） |
 
@@ -137,12 +137,25 @@ export ANTHROPIC_MODEL=minimax-m3.1-flash
 
 | id | type | 端点 | 别名 |
 |---|---|---|---|
-| `minimax-m3.1-flash` | `chat` | `POST /v1/chat/completions`、`POST /v1/messages` | `M3.1-Flash` `m3.1-flash` `minimax-m3.1` |
+| `minimax-m4` | `chat` | `POST /v1/chat/completions`、`POST /v1/messages` | `M4` `MiniMax-M4` |
+| `minimax-m3.1-flash` | `chat` | 同上 | `M3.1-Flash` `m3.1-flash` `minimax-m3.1` |
 | `minimax-m3` | `chat` | 同上 | `M3` `minimax-m3` |
 | `minimax-image` | `image` | `POST /v1/images/generations` | `image` `h3-image` `image-01` |
 | `minimax-h3` | `video` | `POST /v1/contents/generations/tasks` | `h3` `minimax-h3` |
 | `minimax-h3-max` | `video` | 同上 | `h3-max` `minimax-h3-max-fast` |
 | `minimax-hailuo-2.3` | `video` | 同上 | `h2.3` `hailuo` `hailuo-2.3` `minimax-hailuo-23` |
+
+对话模型**运行时自动同步**：服务启动即拉取上游的模型目录
+（`.../mavis/api/v1/models`，由 `upstream.base_url` 的 `/llm/v1` 前缀推导，
+可用 `upstream.models_url` 覆盖），之后按上游响应里的 `ttlSeconds`
+（当前 300 秒，钳在 1 分钟 ~ 1 小时）定时刷新。
+上游新增模型会直接出现在 `/v1/models`，不需要等网关发版；上游下线的模型也会同步消失。
+
+- 对外 id 统一小写，上游官方写法（`MiniMax-M4`）作为别名，并在请求上游时使用；
+- 图片/视频是网关自己的能力标签，上游目录里没有，同步时原样保留；
+- 同步失败只保留**现有清单**并每分钟重试，不影响任何请求链路；面板「模型」页
+  会显示当前是 `上游目录` 还是 `内置快照`，以及最近同步时间；
+- 内置快照（`internal/modelcat/catalog.go`）只在上游不可达时兜底，不参与日常更新。
 
 对话模型额外带 `context_window` / `max_output` / `reasoning`；媒体模型不带这些字段
 （没有 token 概念，带上只会让客户端误判它能吃 `messages`）。别名在 `/v1/models/{id}`
@@ -173,9 +186,13 @@ export ANTHROPIC_MODEL=minimax-m3.1-flash
 
 | 模型 | 行为 |
 |---|---|
-| `minimax-m3.1-flash` | `forced_adaptive`——**任何情况都不传 `thinking`**。传 `type=disabled` 会被上游 400。 |
+| `minimax-m4` / `minimax-m3.1-flash` | `forced_adaptive`——**任何情况都不传 `thinking`**。传 `type=disabled` 会被上游 400。 |
 | `minimax-m3` | 按 `thinking_policy`（auto/on/off）+ `reasoning_effort` 决定开关；预算是 `budget_tokens < max_tokens`，`max_tokens < 1536` 时放不下最小预算，降级为关闭思考（而不是发一个必然 400 的组合）。 |
 | 未知模型 | 不传，交给服务端默认。 |
+
+思考能力来自模型目录的 `thinking_config.mode`（`forced_on` → `forced_adaptive`，
+`switchable` → `switchable`）；目录里没给模式时按 `forced_adaptive` 处理——
+宁可少传字段，也不要把强制思考的模型当成可关思考。
 
 ## 配置
 
@@ -201,6 +218,7 @@ export ANTHROPIC_MODEL=minimax-m3.1-flash
 | `defaults.model` / `max_tokens` / `thinking_policy` | 未显式指定时的缺省值 |
 | `defaults.image_resolution` | 图片请求没写 `size`/`quality`/`resolution` 时的档位：`1K`（默认）/`2K`/`4K`/`auto` |
 | `models.expose` / `aliases` / `hidden` | 对外模型清单与别名 |
+| `upstream.models_url` | 模型目录地址；留空由 `upstream.base_url` 推导（`.../llm/v1` → `.../models`），推导不出则不启用自动同步 |
 
 环境变量（优先级高于文件，容器部署用）：
 

@@ -162,9 +162,11 @@
       stopTaskAuto();
       stopTaskSync();
     }
+    // 模型页同样不该在切走后继续轮询。
+    if (view !== 'models') stopModelsAuto();
     if (view === 'overview') { loadOverview(); loadUsage(); }
     if (view === 'accounts') loadAccounts();
-    if (view === 'models') loadModels();
+    if (view === 'models') { loadModels(); startModelsAuto(); }
     if (view === 'api') loadApiDocs();
     if (view === 'voices') loadVoices();
     if (view === 'tasks') loadTasks();
@@ -710,6 +712,24 @@
 
   // ---------- 模型 ----------
 
+  // 服务端按上游 ttl（当前 5 分钟）自动同步模型目录；页面停留时每分钟跟上一次，
+  // 否则"上游加了模型"要手动点刷新才看得见，等于没自动更新。
+  let modelsTimer = null;
+
+  function stopModelsAuto() {
+    if (modelsTimer) {
+      clearInterval(modelsTimer);
+      modelsTimer = null;
+    }
+  }
+
+  function startModelsAuto() {
+    stopModelsAuto();
+    modelsTimer = setInterval(() => {
+      if (state.view === 'models') loadModels();
+    }, 60000);
+  }
+
   async function loadModels() {
     try {
       const d = await api('/panel/api/models');
@@ -768,8 +788,18 @@
       alias.textContent = entries.length ? entries.map(([k, v]) => `${k} → ${v}`).join('   ·   ') : '（无）';
       aliasWrap.appendChild(alias);
       box.appendChild(aliasWrap);
+
+      // 来源行：同步失败时用户看得到"现在是内置快照"，不用去翻日志。
+      const sync = el('div', 'muted small');
+      sync.style.marginTop = '10px';
+      if (d.catalog_source === 'upstream' && d.catalog_updated_at) {
+        sync.textContent = `对话模型清单自动同步自上游目录（${new Date(d.catalog_updated_at * 1000).toLocaleString()}），共 ${d.catalog_total} 个条目`;
+      } else {
+        sync.textContent = '当前是内置快照：上游目录尚未同步成功，服务端会按间隔自动重试';
+      }
+      box.appendChild(sync);
     } catch (err) {
-      if (err.status === 401) return showGate();
+      if (err.status === 401) { stopModelsAuto(); return showGate(); }
       toast(err.message, true);
     }
   }
