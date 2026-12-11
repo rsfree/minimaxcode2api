@@ -840,6 +840,15 @@ curl $BASE/v1/images/describe -H "Authorization: Bearer $KEY" \
 > 一种媒体块是实测通的，视频/音频块能否通过**未验证**。宁可给确定的路由，
 > 不赌 chat 端点认不认。
 
+> **对话里的 image_url 由网关先下载再内联**（2026-12-11 线上补充）。上游收到
+> `source.type=url` 会自己出网拉图，而它的出网不稳定 —— 实测
+> `upload.wikimedia.org` 报 `net/http: TLS handshake timeout`，整个对话 400 /
+> code 2013；同一时刻 ai-prod 下载同一域名是 200 / 0.6s。现在
+> `/v1/chat/completions` 与 `/v1/messages` 都会先把公网图片下载成 base64
+> （复用 `fetchExternal` 的 SSRF 防护；单张 ≤8MB、合计 ≤24MB、预取总预算 20s；
+> `cdn.hailuoai.com` 原样透传）。取不到就 400 `fetch_failed` 并指名哪张图，
+> 不再把 URL 丢给上游换一个不可读的 2013。
+
 ## 国内版 / 国际版
 
 客户端二进制里是**一套双区域映射**（`dist/main/config/constants.js`）：

@@ -74,6 +74,16 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	entry.Model = model
 	entry.Stream = req.Stream
 
+	// 上游会自己出网拉 image_url，但它的出网不稳定（线上实测 wikimedia
+	// TLS handshake timeout → 整个对话 400 / 2013）。网关先拉成 data URI，
+	// 成败由我们这边决定，失败也能指名是哪张图。
+	if ferr := s.inlineChatImages(r.Context(), &req); ferr != nil {
+		entry.Status = ferr.Status
+		entry.Error = ferr.Message
+		writeFourKeyError(w, ferr.Status, errorType(ferr.Status), ferr.Param, ferr.Code, ferr.Message)
+		return
+	}
+
 	capability, known := convert.CapabilityOf(model)
 	payload, err := convert.BuildAnthropicRequest(&req, convert.RequestOptions{
 		// 对外 ID 小写，上游要官方写法；响应仍按对外 ID 回写（见下面的 ToOpenAI）。

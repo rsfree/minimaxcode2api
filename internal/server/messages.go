@@ -61,9 +61,17 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	entry.Model = model
 	entry.Stream = probe.Stream
 
-	// 只改写 model 字段，其余原样保留；对外 ID 在这里换成上游官方型号名。
+	// 只改写 model 字段与图片引用，其余原样保留；对外 ID 在这里换成上游官方型号名。
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err == nil {
+		// 上游拉不动 image.source.url（实测 wikimedia TLS 超时 → 2013），
+		// 网关先下载成 base64 再交过去。
+		if ferr := s.inlineAnthropicImages(r.Context(), obj); ferr != nil {
+			entry.Status = ferr.Status
+			entry.Error = ferr.Message
+			writeAnthropicError(w, ferr.Status, "invalid_request_error", ferr.Message)
+			return
+		}
 		mv, _ := json.Marshal(s.upstreamName(model))
 		obj["model"] = mv
 		if body, err := json.Marshal(obj); err == nil {
