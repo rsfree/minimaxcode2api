@@ -421,6 +421,19 @@ func imageErrorFromMedia(err error) *imageproto.ProtocolError {
 			Code: "insufficient_quota", Message: err.Error(),
 		}
 	}
+	// 响应被网关上限截断：这是"参考图太大"，不是上游 JSON 坏了。
+	// 上游会把 input_urls 原样回显到 success_items[].input_source，
+	// 响应体积≈参考图体积，所以处置是压图，而不是查解析器。
+	var tooLarge *media.BodyTooLarge
+	if errors.As(err, &tooLarge) {
+		return &imageproto.ProtocolError{
+			Status: http.StatusBadGateway, Type: "upstream_error",
+			Code: "upstream_response_too_large",
+			Message: fmt.Sprintf("上游响应超过网关上限（%dMB）：上游会把参考图原样回显，"+
+				"响应体积≈参考图体积。请压缩参考图（单张建议 ≤4MB）或减少张数后重试",
+				tooLarge.Limit>>20),
+		}
+	}
 	// 200 + 空 body 是独立的故障类别，必须在"不是 media.Error"的兜底之前认出来：
 	// 它没有上游 code，走兜底只会把 Go 的 JSON 解析错误原样吐给客户端。
 	var emptyResp *media.EmptyResponse

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/linguo2625469/minimaxcode2api/internal/media"
 	"github.com/linguo2625469/minimaxcode2api/internal/pool"
 )
 
@@ -531,5 +532,22 @@ func TestImagesAllBillingIs402(t *testing.T) {
 	}
 	if !strings.Contains(string(raw2), "insufficient_quota") {
 		t.Fatalf("冷却后错误码应为 insufficient_quota: %s", raw2)
+	}
+}
+
+// 响应超限（上游回显参考图导致）必须映射成明确的 502，而不是 upstream_error 兜底：
+// 客户端要知道是"图太大"，才会去压图。
+func TestImageBodyTooLargeMapping(t *testing.T) {
+	perr := imageErrorFromMedia(&media.BodyTooLarge{
+		Tool: "image_synthesize", HTTPStatus: http.StatusOK, Limit: 96 << 20,
+	})
+	if perr.Status != http.StatusBadGateway {
+		t.Fatalf("状态码 = %d，期望 502", perr.Status)
+	}
+	if perr.Code != "upstream_response_too_large" {
+		t.Fatalf("错误码 = %q，期望 upstream_response_too_large", perr.Code)
+	}
+	if !strings.Contains(perr.Message, "参考图") || !strings.Contains(perr.Message, "96MB") {
+		t.Fatalf("消息应指出参考图与上限: %s", perr.Message)
 	}
 }

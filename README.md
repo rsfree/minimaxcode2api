@@ -542,14 +542,20 @@ need to top up"，但控制台实际显示的是：
 `502 upstream_auth`；限额触顶 `402 insufficient_quota`（等窗口重置）；
 网络/5xx `502 upstream_error`。
 
-**上游 200 + 空 body 是独立一类：`502 upstream_empty`**（2026-12-11 线上补充）。
-上游生成服务跑到 116~143s 后只回响应头、没有 body，旧实现会把它当成 JSON 解析失败，
-对外泄露 `unexpected end of JSON input`。现在的处置是：
+**上游 200 但 body 不可用时，必须分清「空」与「超限」**（2026-12-11 线上补充）。
 
-- 短耗时（<30s）的空响应按链路抖动补打一次（同一账号，不换号——换号并不更可信）；
-- 长耗时的空响应不补打：重打只会再烧一次配额和两分钟，直接 502 并带 `Retry-After: 10`；
-- 响应里带上游 `trace` 与建议（降低 `n`/档位），日志额外记录 `n / size / resolution / refs`；
-- **不冷却账号**：空响应与账号健康无关，冷却会误伤同号的其他工具，只写 `last_error` 留痕。
+`image_synthesize` 的 `success_items[]` 里有一个 `input_source` 字段，会把请求里的
+参考图 data URI **原样回显**（实测：4.2MB 参考图 → 4,197,835 字节响应，几乎 1:1）。
+旧实现把响应体硬限在 8MB，超限被 `io.LimitReader` 截断后丢给 `json.Unmarshal`，
+报 `unexpected end of JSON input` —— 把"响应太大"伪装成"上游 JSON 坏了"，线上因此
+误判了两轮（4K 图生图带大参考图必现，且上游已计费）。
+
+- 上限提到 **96MB**（入站 64MB 的回显量级），并**多读 1 字节判定截断**；
+  超限回 `502 upstream_response_too_large`，消息点名「参考图太大，请压缩或减少张数」。
+- 真正 0 字节的 200 才归为 `502 upstream_empty`：短耗时（<30s）同号补打一次；
+  长耗时不补打（重打只会再烧一次配额和两分钟），带 `Retry-After: 10`。
+- 两者都**不冷却账号**（与账号健康无关），只写 `last_error` 留痕；
+  消息里带上游 `trace`，日志额外记录 `n / size / resolution / refs`。
 
 **451 不进账号失败计数**：审核是内容层面的拒绝，与账号健康无关。计入的话，
 一条敏感 prompt 连续三次就能把账号熔断五分钟（表现像"负缓存"），把正常请求

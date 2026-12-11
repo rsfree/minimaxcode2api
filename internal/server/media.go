@@ -50,8 +50,8 @@ func nonIdempotentTool(tool string) bool {
 // emptyResponseRetryWindow 是「空响应值不值得补打」的分界线。
 //
 // 上游 200 + 空 body 有两种成因，处置完全相反：
-//   - 链路抖动（毫秒~数秒就回）：换号补打一次大概率成功，代价只是多一次请求；
-//   - 上游跑到超时（实测 116~143s）才吐空 body：再打一次要再等两分钟、
+//   - 链路抖动（毫秒~数秒就回）：同号补打一次大概率成功，代价只是多一次请求；
+//   - 上游跑到超时/内部错误（分钟级）才吐空 body：再打一次要再等同样久、
 //     再烧一次配额，而且大概率还是空。
 //
 // 变量而非常量：单测里调小，避免真的等 30s。
@@ -122,9 +122,11 @@ func (s *Server) callMediaScoped(ctx context.Context, scope, tool string, payloa
 			return raw, ctx.Err()
 		}
 
-		// 200 + 空 body：上游网关层异常（线上实测是跑到 116~143s 后只回响应头）。
-		// 短耗时（<emptyResponseRetryWindow）按链路抖动处理，换号补打一次即可救回；
-		// 长耗时说明上游是"跑到超时才吐空"，原样重打只会再烧一次配额与两分钟，
+		// 200 + 空 body：上游网关层异常，只回了响应头。
+		// 注意与「响应超限被截断」区分：后者由 media.BodyTooLarge 表达，
+		// 实际是参考图太大，重打只会重复扣费。
+		// 短耗时（<emptyResponseRetryWindow）按链路抖动处理，同号补打一次即可救回；
+		// 长耗时说明上游是"跑到超时才吐空"，原样重打只会再烧一次配额与几分钟，
 		// 直接失败让客户端降档/稍后再试。
 		var emptyResp *media.EmptyResponse
 		if errors.As(cerr, &emptyResp) {

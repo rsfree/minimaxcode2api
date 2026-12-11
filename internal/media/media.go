@@ -58,16 +58,44 @@ const (
 	ToolUploadToCDN        = "upload_to_cdn"
 )
 
-// maxBody 限制单次响应体大小。媒体接口只回 URL 与元数据，8MB 足够宽裕；
-// 真有大 body 说明上游变了，宁可报错也不要吃满内存。
-const maxBody = 8 << 20
+// maxBody 限制单次响应体大小。
+//
+// 不能按"媒体接口只回 URL 与元数据"来估：image_synthesize 的 success_items[]
+// 里有一个 input_source 字段，会把请求中的参考图 data URI **原样回显**
+// （2026-12-11 实测：4.2MB 的参考图 → 4,197,835 字节的响应，几乎 1:1）。
+// 入站请求上限 64MB（server.maxImageBody），回显后同量级，故留 96MB。
+//
+// 上限触到必须**显式报错**，不能截断后丢给 json.Unmarshal —— 那会报
+// "unexpected end of JSON input"，把"响应太大"伪装成"上游 JSON 坏了"，
+// 线上就是这么误判了两轮。
+//
+// 变量而非常量：单测里调小，无需真造 96MB 数据即可验证截断分支。
+var maxBody int64 = 96 << 20
+
+// ErrBodyTooLarge 上游响应超过网关上限（被 io.LimitReader 截断）。
+var ErrBodyTooLarge = errors.New("媒体上游响应超过网关上限")
+
+// BodyTooLarge 带诊断字段的"响应超限"错误。
+type BodyTooLarge struct {
+	Tool       string
+	HTTPStatus int
+	// Limit 本次生效的上限（字节）。
+	Limit int64
+}
+
+func (e *BodyTooLarge) Error() string {
+	return fmt.Sprintf("media upstream %s 响应超过网关上限（http=%d，上限 %d 字节）；上游可能回显了参考图，请缩小参考图后重试",
+		e.Tool, e.HTTPStatus, e.Limit)
+}
+
+// Unwrap 让 errors.Is(err, ErrBodyTooLarge) 成立。
+func (e *BodyTooLarge) Unwrap() error { return ErrBodyTooLarge }
 
 // ErrEmptyResponse 上游回了 200 但响应体为空。
 //
-// 这不是"JSON 写坏了"，而是一个**独立的故障类别**：body 一个字节都没有，
-// 既没有 code 也没有产物。实测（2026-12-11 线上）出图跑到 116~143s 后
-// 收到这种响应，同期直连同一账号的 1K/4K/三并发请求都正常 —— 属于上游
-// 网关层超时/内部错误后只回了响应头，与请求参数和账号健康都无关。
+// 这不是"JSON 写坏了"，而是一个**独立的故障类别**：body 一个字节都没有。
+// 它必须与「响应超限被截断」（BodyTooLarge）分开：前者是上游只回了响应头，
+// 后者是网关读少了；两者的对外错误码、重试策略和处置方式都不同。
 //
 // 单独分类的意义：
 //   - 对外不能再回 "unexpected end of JSON input"（Go 内部错误，运维看不出是什么）
@@ -211,9 +239,14 @@ func (c *Client) Call(ctx context.Context, baseURL, token, tool string, payload 
 	}
 	defer resp.Body.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	// 多读 1 字节专门用于判定"是否超限"：读满 maxBody 且还能再读到，
+	// 说明响应被截断，必须报 BodyTooLarge，而不是继续当成完整 JSON 解析。
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
 		return nil, fmt.Errorf("read media response %s: %w", tool, err)
+	}
+	if int64(len(raw)) > maxBody {
+		return nil, &BodyTooLarge{Tool: tool, HTTPStatus: resp.StatusCode, Limit: maxBody}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return raw, &Error{
