@@ -249,6 +249,7 @@ func (s *Server) fetchBytes(ctx context.Context, url string) ([]byte, string, er
 	if err != nil {
 		return nil, "", err
 	}
+	req.Header.Set("User-Agent", uaForFetch)
 	resp, err := s.mediaClient().HTTP.Do(req)
 	if err != nil {
 		return nil, "", err

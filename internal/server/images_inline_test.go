@@ -91,3 +91,31 @@ func TestInlineImageRefsKeepsFourImageLimit(t *testing.T) {
 		t.Errorf("张数被改变：%d", len(out))
 	}
 }
+
+// 出站下载必须带可识别的 UA：Go 默认的 "Go-http-client/2.0" 会被
+// Wikimedia 一类站点直接 403（2026-12-11 实测），换成浏览器兼容 UA 才 200。
+func TestFetchExternalSendsFetchUA(t *testing.T) {
+	png, err := base64.StdEncoding.DecodeString(tinyPNG)
+	if err != nil {
+		t.Fatalf("测试数据损坏: %v", err)
+	}
+	var gotUA string
+	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUA = r.Header.Get("User-Agent")
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(png)
+	}))
+	defer imgSrv.Close()
+
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {}, "tok1")
+	f.srv.fetchAllowPrivate = true
+	if _, _, err := f.srv.fetchExternal(t.Context(), imgSrv.URL+"/x.png", 1<<20); err != nil {
+		t.Fatalf("下载失败: %v", err)
+	}
+	if strings.HasPrefix(gotUA, "Go-http-client") {
+		t.Fatalf("不能使用 Go 默认 UA: %q", gotUA)
+	}
+	if !strings.Contains(gotUA, "minimaxcode2api") {
+		t.Fatalf("UA 应可识别: %q", gotUA)
+	}
+}

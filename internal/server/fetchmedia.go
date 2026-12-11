@@ -52,6 +52,13 @@ func isUpstreamCDN(raw string) bool {
 	return host == "cdn.hailuoai.com" || strings.HasSuffix(host, ".cdn.hailuoai.com")
 }
 
+// uaForFetch 是网关代客户端出站下载时使用的 User-Agent。
+//
+// 不能留 Go 默认的 "Go-http-client/2.0"：Wikimedia 一类站点会对它直接 403
+// （2026-12-11 实测：Go UA → 403；带联系方式的兼容 UA → 200/0.3s）。
+// 保留 Mozilla/5.0 前缀是为了过那些只做粗粒度 UA 匹配的 CDN/WAF。
+const uaForFetch = "Mozilla/5.0 (compatible; minimaxcode2api/" + Version + "; +https://minimaxcode.1task.cn)"
+
 // fetchExternal 下载调用方给的公网资源。
 func (s *Server) fetchExternal(ctx context.Context, raw string, limit int64) ([]byte, string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
@@ -101,6 +108,7 @@ func (s *Server) fetchExternal(ctx context.Context, raw string, limit int64) ([]
 	if err != nil {
 		return nil, "", err
 	}
+	req.Header.Set("User-Agent", uaForFetch)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, "", fmt.Errorf("下载失败: %w", err)
