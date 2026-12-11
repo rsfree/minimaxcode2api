@@ -62,6 +62,65 @@ const (
 // 真有大 body 说明上游变了，宁可报错也不要吃满内存。
 const maxBody = 8 << 20
 
+// ErrEmptyResponse 上游回了 200 但响应体为空。
+//
+// 这不是"JSON 写坏了"，而是一个**独立的故障类别**：body 一个字节都没有，
+// 既没有 code 也没有产物。实测（2026-12-11 线上）出图跑到 116~143s 后
+// 收到这种响应，同期直连同一账号的 1K/4K/三并发请求都正常 —— 属于上游
+// 网关层超时/内部错误后只回了响应头，与请求参数和账号健康都无关。
+//
+// 单独分类的意义：
+//   - 对外不能再回 "unexpected end of JSON input"（Go 内部错误，运维看不出是什么）
+//   - 不能当成"参数错"（400）让客户端去改请求
+//   - 重试策略要能按耗时区分：短耗时可能是链路抖动，长耗时重打只会再烧一次配额
+var ErrEmptyResponse = errors.New("媒体上游返回空响应（200 无 body）")
+
+// EmptyResponse 带诊断字段的空响应错误。
+type EmptyResponse struct {
+	Tool       string
+	HTTPStatus int
+	// Elapsed 从请求发出到响应体读完的总耗时。上游"跑到超时才吐空 body"
+	// 与"立刻回空"是两种成因，调用方据此决定要不要补打。
+	Elapsed time.Duration
+	// ContentLength / ContentType / RequestID 上游 header 原样记录，
+	// 便于把问题甩回上游时带上可对账的 trace。
+	ContentLength string
+	ContentType   string
+	RequestID     string
+}
+
+func (e *EmptyResponse) Error() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "media upstream %s 返回空响应（http=%d，0 字节，耗时 %.1fs",
+		e.Tool, e.HTTPStatus, e.Elapsed.Seconds())
+	if e.RequestID != "" {
+		b.WriteString("，trace=" + e.RequestID)
+	}
+	b.WriteString("）")
+	return b.String()
+}
+
+// Unwrap 让 errors.Is(err, ErrEmptyResponse) 成立。
+func (e *EmptyResponse) Unwrap() error { return ErrEmptyResponse }
+
+// upstreamTraceID 从响应头里取上游的请求 id（不同网关字段名不一）。
+func upstreamTraceID(h http.Header) string {
+	for _, k := range []string{"X-Request-Id", "X-Trace-Id", "Trace-Id", "X-Tt-Logid"} {
+		if v := strings.TrimSpace(h.Get(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// bodyHead 截取响应体前缀用于报错，避免把整个 body 塞进日志。
+func bodyHead(b []byte, n int) string {
+	if len(b) > n {
+		b = b[:n]
+	}
+	return string(b)
+}
+
 // Client 媒体网关客户端。
 type Client struct {
 	HTTP      *http.Client
@@ -145,6 +204,7 @@ func (c *Client) Call(ctx context.Context, baseURL, token, tool string, payload 
 		req.Header.Set("User-Agent", c.UserAgent)
 	}
 
+	start := time.Now()
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("media request %s: %w", tool, err)
@@ -163,9 +223,25 @@ func (c *Client) Call(ctx context.Context, baseURL, token, tool string, payload 
 		}
 	}
 
+	// 200 + 空 body：先分类，再谈解析。这里曾直接丢给 json.Unmarshal，
+	// 结果对外暴露的是 "unexpected end of JSON input" —— 一句 Go 内部错误，
+	// 既指不出是上游的问题，也会被误当成网关 bug 去查 JSON 库。
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, &EmptyResponse{
+			Tool:          tool,
+			HTTPStatus:    resp.StatusCode,
+			Elapsed:       time.Since(start),
+			ContentLength: resp.Header.Get("Content-Length"),
+			ContentType:   resp.Header.Get("Content-Type"),
+			RequestID:     upstreamTraceID(resp.Header),
+		}
+	}
+
 	var env Envelope
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return nil, fmt.Errorf("media response %s 不是合法 JSON: %w", tool, err)
+		// 带上前缀与 trace：上游改协议时，没有这两样只能靠猜。
+		return nil, fmt.Errorf("media response %s 不是合法 JSON（http=%d，%d 字节，trace=%s）: %w；body 前缀=%q",
+			tool, resp.StatusCode, len(raw), upstreamTraceID(resp.Header), err, bodyHead(raw, 200))
 	}
 	if env.Code != 0 {
 		// 注意：即使 code != 0 也把 raw 带回去。视频轮询会出现

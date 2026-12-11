@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"regexp"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/linguo2625469/minimaxcode2api/internal/media"
 	"github.com/linguo2625469/minimaxcode2api/internal/pool"
 	"github.com/linguo2625469/minimaxcode2api/internal/reqlog"
+	"github.com/linguo2625469/minimaxcode2api/internal/store"
 )
 
 // mediaBase 媒体网关地址：默认从文本上游地址推导
@@ -45,6 +47,27 @@ func nonIdempotentTool(tool string) bool {
 	return false
 }
 
+// emptyResponseRetryWindow 是「空响应值不值得补打」的分界线。
+//
+// 上游 200 + 空 body 有两种成因，处置完全相反：
+//   - 链路抖动（毫秒~数秒就回）：换号补打一次大概率成功，代价只是多一次请求；
+//   - 上游跑到超时（实测 116~143s）才吐空 body：再打一次要再等两分钟、
+//     再烧一次配额，而且大概率还是空。
+//
+// 变量而非常量：单测里调小，避免真的等 30s。
+var emptyResponseRetryWindow = 30 * time.Second
+
+// noteAccountIssue 把一次"非账号故障"记到账号的 last_error 上，供面板展示；
+// 不施加冷却 —— 这类错误冷却账号会误伤同账号上的其他工具。
+func (s *Server) noteAccountIssue(id, msg string) {
+	if s.Store == nil {
+		return
+	}
+	if _, _, err := s.Store.Update(id, func(a *store.Account) { a.LastError = msg }); err != nil {
+		log.Printf("记录账号错误失败: %v", err)
+	}
+}
+
 // callMedia 选号 → 取新鲜 token → 打媒体网关，按上游语义决定要不要换号。
 //
 // 与文本链路的差别：媒体接口用 body 里的 code 表达业务错误；400（参数）
@@ -63,6 +86,7 @@ func (s *Server) callMediaScoped(ctx context.Context, scope, tool string, payloa
 	exclude := map[string]bool{}
 	var lastRaw []byte
 	var lastErr error
+	emptyRetries := 0
 
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		lease, err := s.Pool.Pick(scope, exclude)
@@ -91,6 +115,34 @@ func (s *Server) callMediaScoped(ctx context.Context, scope, tool string, payloa
 			return raw, nil
 		}
 		lastRaw, lastErr = raw, cerr
+
+		// 客户端断开 / 请求被取消：这是调用方的事，不能记到账号头上，
+		// 换号也没有意义。直接返回，由上层记 499。
+		if ctx.Err() != nil {
+			return raw, ctx.Err()
+		}
+
+		// 200 + 空 body：上游网关层异常（线上实测是跑到 116~143s 后只回响应头）。
+		// 短耗时（<emptyResponseRetryWindow）按链路抖动处理，换号补打一次即可救回；
+		// 长耗时说明上游是"跑到超时才吐空"，原样重打只会再烧一次配额与两分钟，
+		// 直接失败让客户端降档/稍后再试。
+		var emptyResp *media.EmptyResponse
+		if errors.As(cerr, &emptyResp) {
+			if emptyResp.Elapsed < emptyResponseRetryWindow && emptyRetries < 1 && !nonIdempotentTool(tool) {
+				emptyRetries++
+				log.Printf("媒体空响应补打（%s，耗时 %.1fs）", tool, emptyResp.Elapsed.Seconds())
+				// 不排除该账号：空响应是上游/链路层面的，换号并不比原号更可信；
+				// 而池里常常只有一个账号，排除等于直接放弃补打。
+				if !sleepCtx(ctx, imageSoftRetryWait()) {
+					return raw, ctx.Err()
+				}
+				continue
+			}
+			// 不冷却账号：空响应既可能是上游拥塞，也可能与请求体量有关，
+			// 冷却会误伤同账号上的其他工具。只留痕，供面板定位。
+			s.noteAccountIssue(acct.ID, cerr.Error())
+			return raw, cerr
+		}
 
 		var me *media.Error
 		isMediaErr := errors.As(cerr, &me)

@@ -167,6 +167,11 @@ func (s *Server) runImageGeneration(
 		if perr.Status == http.StatusTooManyRequests {
 			w.Header().Set("Retry-After", "5")
 		}
+		// 空响应通常意味着上游正忙/超时，给客户端的自动重试降速，
+		// 避免一拥而上再打满槽位。
+		if perr.Code == "upstream_empty" {
+			w.Header().Set("Retry-After", "10")
+		}
 		writeImageError(w, perr)
 		return
 	}
@@ -266,7 +271,15 @@ func (s *Server) synthesizeImage(
 	for {
 		raw, err := s.callMedia(ctx, media.ToolImageSynthesize, payload)
 		if err != nil {
-			if errors.Is(err, pool.ErrAllBusy) && time.Now().Before(waitUntil) && !s.Pool.AllCooling("tool:" + media.ToolImageSynthesize) {
+			// 客户端已断开：既不该换号，也不该记成上游故障。
+			if ctx.Err() != nil {
+				s.logMedia(r, req.Model, statusClientClosed, start, ctx.Err())
+				return nil, &imageproto.ProtocolError{
+					Status: statusClientClosed, Type: "api_error",
+					Code: "client_closed", Message: "客户端已断开",
+				}
+			}
+			if errors.Is(err, pool.ErrAllBusy) && time.Now().Before(waitUntil) && !s.Pool.AllCooling("tool:"+media.ToolImageSynthesize) {
 				if !sleepCtx(ctx, imageBusyPoll) {
 					s.logMedia(r, req.Model, statusClientClosed, start, ctx.Err())
 					return nil, &imageproto.ProtocolError{
@@ -276,13 +289,21 @@ func (s *Server) synthesizeImage(
 				}
 				continue
 			}
-			s.logMedia(r, req.Model, http.StatusBadGateway, start, err)
-			return nil, imageErrorFromMedia(err)
+			perr := imageErrorFromMedia(err)
+			// 日志里的状态码必须与客户端实际收到的**同源**：以前这里写死 502，
+			// 429/402 在面板上全显示成 502，排查时会把限流当上游故障。
+			// 同时带上请求体量：空响应/超时到底是"n 太大"还是"4K 档"，
+			// 没有这三项就只能靠猜。
+			s.logMedia(r, req.Model, perr.Status, start,
+				fmt.Errorf("%w（n=%d size=%q resolution=%q refs=%d）",
+					err, req.N, req.Size, req.Resolution, len(req.Image)))
+			return nil, perr
 		}
 
 		var resp imageSynthResponse
 		if err := json.Unmarshal(raw, &resp); err != nil {
-			s.logMedia(r, req.Model, http.StatusBadGateway, start, err)
+			s.logMedia(r, req.Model, http.StatusBadGateway, start,
+				fmt.Errorf("解析上游响应失败（n=%d resolution=%q）: %w", req.N, req.Resolution, err))
 			return nil, &imageproto.ProtocolError{
 				Status: http.StatusBadGateway, Type: "upstream_error",
 				Code: "bad_upstream", Message: "上游响应无法解析: " + err.Error(),
@@ -391,11 +412,31 @@ func imageErrorFromMedia(err error) *imageproto.ProtocolError {
 			Code: "all_accounts_busy", Message: err.Error(),
 		}
 	}
-	var me *media.Error
-	if !errors.As(err, &me) {
+	// 所有账号在该工具上都被 402 冷却：这是额度/权限问题，不是上游故障。
+	// 不认它就会落到下面的兜底，把"没额度"报成 502 upstream_unreachable，
+	// 运维会去查网络，而正确处置是补充账号或等额度窗口重置。
+	if errors.Is(err, pool.ErrAllBilling) {
+		return &imageproto.ProtocolError{
+			Status: http.StatusPaymentRequired, Type: "api_error",
+			Code: "insufficient_quota", Message: err.Error(),
+		}
+	}
+	// 200 + 空 body 是独立的故障类别，必须在"不是 media.Error"的兜底之前认出来：
+	// 它没有上游 code，走兜底只会把 Go 的 JSON 解析错误原样吐给客户端。
+	var emptyResp *media.EmptyResponse
+	if errors.As(err, &emptyResp) {
 		return &imageproto.ProtocolError{
 			Status: http.StatusBadGateway, Type: "upstream_error",
-			Code: "upstream_unreachable", Message: err.Error(),
+			Code: "upstream_empty", Message: emptyResponseMessage(emptyResp),
+		}
+	}
+	var me *media.Error
+	if !errors.As(err, &me) {
+		// 传输层错误不再把原始错误串透给客户端（含内部地址/实现细节），
+		// 详情留在日志里，对外只给可执行的结论。
+		return &imageproto.ProtocolError{
+			Status: http.StatusBadGateway, Type: "upstream_error",
+			Code: "upstream_unreachable", Message: "上游连接失败或响应异常，请稍后重试",
 		}
 	}
 	switch {
@@ -430,6 +471,24 @@ func imageErrorFromMedia(err error) *imageproto.ProtocolError {
 		Status: http.StatusBadGateway, Type: "upstream_error",
 		Code: "upstream_error", Message: me.Message,
 	}
+}
+
+// emptyResponseMessage 把「200 无 body」翻译成客户端能执行的建议。
+//
+// 耗时是最有用的判据：上游跑到超时才吐空 body，说明单次任务压得太重；
+// 毫秒级就回空，则更可能是网关抖动。两种情况都重试，但姿势不同。
+func emptyResponseMessage(e *media.EmptyResponse) string {
+	msg := "上游返回空响应（200 且无内容），本次没有产出任何图片"
+	if e.Elapsed >= emptyResponseRetryWindow {
+		msg += fmt.Sprintf("；上游跑到 %.1fs 才断开，通常是把单次任务压得太重（n 过大或 4K 档），请降低 n/档位后重试",
+			e.Elapsed.Seconds())
+	} else {
+		msg += "；这是上游网关抖动，请稍后重试"
+	}
+	if e.RequestID != "" {
+		msg += "。上游 trace: " + e.RequestID
+	}
+	return msg
 }
 
 // isContentRejection 判定上游的"拒答"文案（审核类）。

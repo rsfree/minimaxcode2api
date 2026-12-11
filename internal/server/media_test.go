@@ -441,3 +441,95 @@ func TestImagesAllCoolingFailsFast(t *testing.T) {
 		t.Fatalf("全冷却时耗时 %v，应立即失败而不是排队", elapsed)
 	}
 }
+
+// 短耗时的空响应（200 无 body）按链路抖动处理：补打一次就能救回。
+// 关键是不能把 Go 的 "unexpected end of JSON input" 透给客户端。
+func TestImagesEmptyResponseRetried(t *testing.T) {
+	shrinkImageRetryDelay(t)
+	var mu sync.Mutex
+	calls := 0
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		if n == 1 {
+			// 模拟上游只回响应头、没有 body。
+			w.Header().Set("X-Request-Id", "trace-empty-1")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"code":0,"total_success":1,
+			"success_items":[{"output_file":"slot_0.png","output_url":"https://cdn.test/a.png","has_image_output":true}]}`)
+	}, "tok1")
+
+	resp, raw := f.post(t, "/v1/images/generations", `{"prompt":"x"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("状态码 = %d，期望 200（空响应应补打成功），body=%s", resp.StatusCode, raw)
+	}
+	if n := f.upCalls(); n != 2 {
+		t.Fatalf("上游被调用 %d 次，期望 2（1 次空响应 + 1 次补打）", n)
+	}
+}
+
+// 长耗时的空响应不再补打：上游是跑到超时才吐空 body，重打只会再烧一次配额。
+// 对外必须是 502 + upstream_empty + 可执行建议，而不是 JSON 解析错误。
+func TestImagesEmptyResponseSlowGivesUp(t *testing.T) {
+	old := emptyResponseRetryWindow
+	emptyResponseRetryWindow = time.Millisecond
+	t.Cleanup(func() { emptyResponseRetryWindow = old })
+
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		// 让耗时超过 retry window，模拟"跑到超时才断开"。
+		time.Sleep(5 * time.Millisecond)
+		w.Header().Set("X-Request-Id", "trace-empty-slow")
+		w.WriteHeader(http.StatusOK)
+	}, "tok1")
+
+	resp, raw := f.post(t, "/v1/images/generations", `{"prompt":"x"}`)
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("状态码 = %d，期望 502，body=%s", resp.StatusCode, raw)
+	}
+	if n := f.upCalls(); n != 1 {
+		t.Fatalf("上游被调用 %d 次，期望 1（长耗时不应补打）", n)
+	}
+	if got := resp.Header.Get("Retry-After"); got != "10" {
+		t.Fatalf("Retry-After = %q，期望 10", got)
+	}
+	body := string(raw)
+	if strings.Contains(body, "unexpected end of JSON") {
+		t.Fatalf("不应透出 Go 的 JSON 解析错误: %s", body)
+	}
+	for _, want := range []string{"upstream_empty", "空响应", "trace-empty-slow"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("错误体缺少 %q: %s", want, body)
+		}
+	}
+}
+
+// 所有账号都在 402 冷却时，必须回 402 insufficient_quota，而不是 502：
+// 502 会让运维去查上游网络，而真实处置是补号/等额度窗口重置。
+func TestImagesAllBillingIs402(t *testing.T) {
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"code":402,"message":"plan balance has run out"}`)
+	}, "tok1", "tok2")
+
+	resp, raw := f.post(t, "/v1/images/generations", `{"prompt":"x"}`)
+	if resp.StatusCode != http.StatusPaymentRequired {
+		t.Fatalf("状态码 = %d，期望 402，body=%s", resp.StatusCode, raw)
+	}
+	if !strings.Contains(string(raw), "insufficient_quota") {
+		t.Fatalf("错误码应为 insufficient_quota: %s", raw)
+	}
+
+	// 第二次：两个账号都在该工具 scope 上冷却，Pick 直接返回 ErrAllBilling。
+	resp2, raw2 := f.post(t, "/v1/images/generations", `{"prompt":"x"}`)
+	if resp2.StatusCode != http.StatusPaymentRequired {
+		t.Fatalf("冷却后状态码 = %d，期望 402（不能退化成 502），body=%s", resp2.StatusCode, raw2)
+	}
+	if !strings.Contains(string(raw2), "insufficient_quota") {
+		t.Fatalf("冷却后错误码应为 insufficient_quota: %s", raw2)
+	}
+}
