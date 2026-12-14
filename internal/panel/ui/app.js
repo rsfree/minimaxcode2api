@@ -854,6 +854,12 @@
         video: ['视频', 'badge'],
       };
       const tbody = el('tbody');
+      // 小窗口里表格第 4 行会被折到首屏外（用户以为"没有新模型"），
+      // 把各类数量写进标题下的说明里：不用滚动也看得到对话模型到底几个。
+      const counts = { chat: 0, image: 0, video: 0 };
+      for (const m of d.models || []) counts[m.type] = (counts[m.type] || 0) + 1;
+      const sub = $('#models-sub');
+      if (sub) sub.textContent = `对外能力面：对话 ${counts.chat} · 图片 ${counts.image} · 视频 ${counts.video}，及各自别名（共 ${d.catalog_total || (d.models || []).length} 个条目）`;
       for (const m of d.models || []) {
         const tr = el('tr');
         const tdID = el('td', 'mono nowrap', m.id);
@@ -902,9 +908,11 @@
         sync.textContent = '当前是内置快照：上游目录尚未同步成功，服务端会按间隔自动重试';
       }
       box.appendChild(sync);
+      return counts;
     } catch (err) {
-      if (err.status === 401) { stopModelsAuto(); return showGate(); }
+      if (err.status === 401) { stopModelsAuto(); showGate(); return null; }
       toast(err.message, true);
+      return null;
     }
   }
 
@@ -915,8 +923,13 @@
     btn.disabled = true;
     try {
       const res = await api('/panel/api/models/refresh', { method: 'POST' });
-      await loadModels();
-      if (res && res.changed) toast('已从上游同步模型目录');
+      const counts = await loadModels();
+      if (counts) {
+        // 即使上游目录没变化也要给回执：否则点「刷新」什么都不发生，
+        // 加上新模型可能排在首屏外，看起来就像刷新无效。
+        const tail = res && res.changed ? '，已更新' : '';
+        toast(`已向上游同步：对话 ${counts.chat} · 图片 ${counts.image} · 视频 ${counts.video}${tail}`);
+      }
     } catch (err) {
       if (err.status === 401) { stopModelsAuto(); return showGate(); }
       toast(err.message, true);

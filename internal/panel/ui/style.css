@@ -610,6 +610,18 @@ tbody tr:hover { background: var(--surface-2); }
   * { animation: none !important; transition: none !important; }
 }
 
+/* 矮窗口（常见于并排分屏/小窗）：收紧头部与行距，避免第 4 行对话模型被折到
+   首屏之外——"刷新了却看不到新模型"的现场就是 756×556 的窗口。 */
+@media (max-height: 720px) {
+  .main { padding-top: 14px; }
+  .page-head { margin-bottom: 12px; }
+  td { padding-top: 6px; padding-bottom: 6px; }
+}
+@media (max-width: 760px) {
+  /* 模型页头部保持标题与刷新按钮同一行，少占约 50px 垂直空间。 */
+  #view-models .page-head { flex-direction: row; align-items: center; }
+}
+
 /* ---------- 任务 / 签到 ---------- */
 .form-row {
   display: flex;
