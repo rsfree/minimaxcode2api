@@ -6,7 +6,9 @@ import (
 	"time"
 )
 
-// 真实响应的裁剪版（保留本网关关心的字段形态）：两个对话模型 + 一个非文本模型。
+// 真实响应的裁剪版（保留本网关关心的字段形态）：三个对话模型 + 一个非文本模型。
+// 特意让 DeepSeek-Flash 只出现在 models / model_order、不在 whitelist 里 ——
+// 与 2026-12-14 线上目录一致。
 const sampleCatalog = `{
   "version": "1.0",
   "ttlSeconds": 300,
@@ -18,6 +20,12 @@ const sampleCatalog = `{
           "name": "M4",
           "limit": {"context": 400000, "output": 128000},
           "modalities": {"input": ["text", "image", "video"], "output": ["text"]},
+          "thinking_config": {"mode": "forced_on"}
+        },
+        "DeepSeek-Flash": {
+          "name": "DeepSeek-Flash",
+          "limit": {"context": 400000, "output": 128000},
+          "modalities": {"input": ["text", "image"], "output": ["text"]},
           "thinking_config": {"mode": "forced_on"}
         },
         "MiniMax-M3": {
@@ -32,7 +40,7 @@ const sampleCatalog = `{
           "modalities": {"input": ["text"], "output": ["embedding"]}
         }
       },
-      "model_order": ["MiniMax-M4", "MiniMax-M3", "embedding-1"],
+      "model_order": ["MiniMax-M4", "DeepSeek-Flash", "MiniMax-M3", "embedding-1"],
       "whitelist": ["MiniMax-M4", "MiniMax-M3", "embedding-1"]
     }
   }]
@@ -46,8 +54,8 @@ func TestParseUpstream(t *testing.T) {
 	if ttl != 5*time.Minute {
 		t.Fatalf("ttl = %s，期望 5m", ttl)
 	}
-	if len(models) != 2 {
-		t.Fatalf("模型数 = %d，期望 2（embedding 不是对话能力）: %+v", len(models), models)
+	if len(models) != 3 {
+		t.Fatalf("模型数 = %d，期望 3（embedding 不是对话能力）: %+v", len(models), models)
 	}
 	if models[0].ID != "minimax-m4" || models[0].Upstream != "MiniMax-M4" {
 		t.Fatalf("首位 = %+v，期望 minimax-m4 / MiniMax-M4（按 model_order）", models[0])
@@ -58,12 +66,20 @@ func TestParseUpstream(t *testing.T) {
 	if models[0].Thinking != "forced_adaptive" {
 		t.Fatalf("M4 thinking = %q，期望 forced_adaptive（forced_on 的收敛）", models[0].Thinking)
 	}
-	if models[1].Thinking != "switchable" {
-		t.Fatalf("M3 thinking = %q，期望 switchable", models[1].Thinking)
+	if models[1].ID != "deepseek-flash" || models[1].Upstream != "DeepSeek-Flash" {
+		t.Fatalf("第二位 = %+v，期望 deepseek-flash / DeepSeek-Flash", models[1])
+	}
+	if models[1].ContextWindow != 400000 || models[1].MaxOutput != 128000 || models[1].Thinking != "forced_adaptive" {
+		t.Fatalf("DeepSeek-Flash 能力 = %+v", models[1])
+	}
+	if models[2].Thinking != "switchable" {
+		t.Fatalf("M3 thinking = %q，期望 switchable", models[2].Thinking)
 	}
 }
 
-func TestParseUpstreamWhitelist(t *testing.T) {
+// whitelist 是上游给官方客户端控发布节奏的开关，不是可用性授权，也不该拿来过滤：
+// DeepSeek-Flash 已写进 models 与 model_order，但 whitelist 仍是旧的三个型号。
+func TestParseUpstreamIgnoresWhitelist(t *testing.T) {
 	raw := strings.Replace(sampleCatalog,
 		`"whitelist": ["MiniMax-M4", "MiniMax-M3", "embedding-1"]`,
 		`"whitelist": ["MiniMax-M4"]`, 1)
@@ -71,8 +87,14 @@ func TestParseUpstreamWhitelist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseUpstream: %v", err)
 	}
-	if len(models) != 1 || models[0].ID != "minimax-m4" {
-		t.Fatalf("白名单过滤后 = %+v，期望只有 minimax-m4", models)
+	want := []string{"minimax-m4", "deepseek-flash", "minimax-m3"}
+	if len(models) != len(want) {
+		t.Fatalf("模型数 = %d，期望 %d（whitelist 不应过滤）: %+v", len(models), len(want), models)
+	}
+	for i, id := range want {
+		if models[i].ID != id {
+			t.Fatalf("models[%d].ID = %q，期望 %q", i, models[i].ID, id)
+		}
 	}
 }
 

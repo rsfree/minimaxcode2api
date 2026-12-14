@@ -65,6 +65,14 @@ var builtin = []Info{
 		ContextWindow: 400000, MaxOutput: 128000, Thinking: "forced_adaptive",
 	},
 	{
+		// 2026-12-13 M Plan 全档位上线（上游自部署的 DeepSeek-V4.1-Flash，
+		// 目录型号名 DeepSeek-Flash）。400K 上下文、思考强制开启（forced_on）。
+		// 上游 whitelist 没有它，但 models / model_order 都有 —— 以目录为准。
+		ID: "deepseek-flash", Upstream: "DeepSeek-Flash", Kind: Chat,
+		Aliases:       []string{"DeepSeek-Flash", "DeepSeek"},
+		ContextWindow: 400000, MaxOutput: 128000, Thinking: "forced_adaptive",
+	},
+	{
 		ID: "minimax-m3.1-flash", Upstream: "MiniMax-M3.1-Flash", Kind: Chat,
 		Aliases:       []string{"M3.1-Flash", "m3.1-flash", "MiniMax-M3.1"},
 		ContextWindow: 512000, MaxOutput: 128000, Thinking: "forced_adaptive",

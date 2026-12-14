@@ -23,7 +23,7 @@
 | 签名 | **不需要**。`x-signature = md5(timestamp + 固定盐 + body)` 只作用于 `/matrix` 业务接口；LLM 通道、媒体网关 `/mavis/api/v1/mcp/*`、`/minimax-cloud/api/v1/*`（免费额度、签到）实测都只要 Bearer |
 | 客户端指纹 | 无 `device_id`/`yy`/`params.client` 之类要求，UA 对齐官方即可 |
 | 证书固定 | 主进程无 `setCertificateVerifyProc`/pinning，可直接抓包 |
-| 模型 | 上游目录（`GET .../mavis/api/v1/models`）当前为 `MiniMax-M4`（400K，思考强制）、`MiniMax-M3.1-Flash`（512K，思考强制）、`MiniMax-M3`（512K，可开关）；网关按该目录自动同步 |
+| 模型 | 上游目录（`GET .../mavis/api/v1/models`）当前为 `MiniMax-M4`（400K，思考强制）、`DeepSeek-Flash`（400K，思考强制）、`MiniMax-M3.1-Flash`（512K，思考强制）、`MiniMax-M3`（512K，可开关）；网关按该目录自动同步 |
 | 上下文 | 随模型不同，以 `GET /v1/models` 的 `context_window` / `max_output` 为准 |
 | OAuth | Device Authorization Grant + PKCE(S256)，`client_id=mcode-public`、`scope=agent.default`、`audience=agent-backend` |
 | 凭据落盘 | `~/.minimax/auth/prod/cn/mcode-public/auth.json`（`accessToken` / `refreshToken` / `expiresAtMs`） |
@@ -138,6 +138,7 @@ export ANTHROPIC_MODEL=minimax-m3.1-flash
 | id | type | 端点 | 别名 |
 |---|---|---|---|
 | `minimax-m4` | `chat` | `POST /v1/chat/completions`、`POST /v1/messages` | `M4` `MiniMax-M4` |
+| `deepseek-flash` | `chat` | 同上 | `DeepSeek-Flash` `DeepSeek` |
 | `minimax-m3.1-flash` | `chat` | 同上 | `M3.1-Flash` `m3.1-flash` `minimax-m3.1` |
 | `minimax-m3` | `chat` | 同上 | `M3` `minimax-m3` |
 | `minimax-image` | `image` | `POST /v1/images/generations` | `image` `h3-image` `image-01` |
@@ -152,9 +153,14 @@ export ANTHROPIC_MODEL=minimax-m3.1-flash
 上游新增模型会直接出现在 `/v1/models`，不需要等网关发版；上游下线的模型也会同步消失。
 
 - 对外 id 统一小写，上游官方写法（`MiniMax-M4`）作为别名，并在请求上游时使用；
+- 上游目录里的 `whitelist` **不参与过滤**：它是上游给官方客户端控发布节奏的开关，
+  常滞后于 `models` / `model_order`（`DeepSeek-Flash` 2026-12-13 全档位上线时就不在
+  whitelist 里）。网关以 `models` 且输出模态含 `text` 为准，顺序按 `model_order`；
+  不想露出的型号用 `models.hidden` 显式隐藏；
 - 图片/视频是网关自己的能力标签，上游目录里没有，同步时原样保留；
 - 同步失败只保留**现有清单**并每分钟重试，不影响任何请求链路；面板「模型」页
-  会显示当前是 `上游目录` 还是 `内置快照`，以及最近同步时间；
+  会显示当前是 `上游目录` 还是 `内置快照`，以及最近同步时间；点「刷新」会立刻
+  拉一次上游目录（`POST /panel/api/models/refresh`），不用等下一个 ttl；
 - 内置快照（`internal/modelcat/catalog.go`）只在上游不可达时兜底，不参与日常更新。
 
 对话模型额外带 `context_window` / `max_output` / `reasoning`；媒体模型不带这些字段

@@ -60,6 +60,10 @@ type Deps struct {
 	SigninAccounts func(ctx context.Context, accountID string) ([]signin.Result, error)
 	RefreshTask    func(ctx context.Context, id string) (*videotask.Record, error)
 	DeleteTask     func(id string) error
+
+	// RefreshCatalog 立即从上游拉一次模型目录（模型页「刷新」按钮）。
+	// 后台循环按 ttl 定时拉；手动刷新要立刻见到上游刚加的模型。
+	RefreshCatalog func(ctx context.Context) (count int, changed bool, err error)
 }
 
 type Panel struct {
@@ -96,6 +100,7 @@ func (p *Panel) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET /panel/api/logs", p.authed(p.logs))
 	mux.HandleFunc("GET /panel/api/probes", p.authed(p.probes))
 	mux.HandleFunc("GET /panel/api/models", p.authed(p.models))
+	mux.HandleFunc("POST /panel/api/models/refresh", p.authed(p.modelsRefresh))
 	mux.HandleFunc("GET /panel/api/config", p.authed(p.getConfig))
 	mux.HandleFunc("POST /panel/api/config", p.authed(p.setConfig))
 	mux.HandleFunc("POST /panel/api/probe", p.authed(p.probe))
@@ -738,6 +743,23 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 		"catalog_updated_at": catUnix,
 		"catalog_total":      len(cat),
 	})
+}
+
+// modelsRefresh 立即向上游拉一次模型目录，再让前端重读 /panel/api/models。
+//
+// 之前「刷新」按钮只是重读内存快照：上游刚加的模型最多要等一个 ttl（5 分钟）
+// 才看得见。同步失败保留现有清单，错误如实回给前端。
+func (p *Panel) modelsRefresh(w http.ResponseWriter, r *http.Request) {
+	if p.d.RefreshCatalog == nil {
+		writeErr(w, http.StatusServiceUnavailable, "unsupported", "模型目录同步未启用")
+		return
+	}
+	count, changed, err := p.d.RefreshCatalog(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "refresh_failed", "同步上游模型目录失败: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "count": count, "changed": changed})
 }
 
 // ---------- 配置 ----------

@@ -84,6 +84,7 @@ func main() {
 		SigninAccounts: srv.SigninAccounts,
 		RefreshTask:    srv.RefreshTaskByID,
 		DeleteTask:     srv.DeleteTask,
+		RefreshCatalog: srv.RefreshCatalog,
 	}).Mount(srv.Mux)
 
 	httpSrv := &http.Server{

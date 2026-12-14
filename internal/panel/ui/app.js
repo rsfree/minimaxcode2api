@@ -812,7 +812,23 @@
     }
   }
 
-  $('#refresh-models').addEventListener('click', loadModels);
+  // 「刷新」必须真的去上游拉一次目录（POST /panel/api/models/refresh）：
+  // 只重读服务端内存快照的话，上游刚加的模型最多要等一个 ttl 才看得见。
+  $('#refresh-models').addEventListener('click', async () => {
+    const btn = $('#refresh-models');
+    btn.disabled = true;
+    try {
+      const res = await api('/panel/api/models/refresh', { method: 'POST' });
+      await loadModels();
+      if (res && res.changed) toast('已从上游同步模型目录');
+    } catch (err) {
+      if (err.status === 401) { stopModelsAuto(); return showGate(); }
+      toast(err.message, true);
+      await loadModels();
+    } finally {
+      btn.disabled = false;
+    }
+  });
 
   // ---------- 任务 ----------
 

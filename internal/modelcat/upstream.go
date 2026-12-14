@@ -37,7 +37,7 @@ type upstreamProvider struct {
 type upstreamProviderConfig struct {
 	Models     map[string]upstreamModel `json:"models"`
 	ModelOrder []string                 `json:"model_order"`
-	Whitelist  []string                 `json:"whitelist"`
+	// 上游还有 whitelist 字段，这里故意不解析也不拿它过滤（见 ParseUpstream）。
 }
 
 type upstreamModel struct {
@@ -60,6 +60,13 @@ type upstreamModel struct {
 //
 // 只收「输出模态包含 text」的模型：目录里将来若出现 embedding / rerank
 // 之类条目，网关的 /v1/chat/completions 并不受理，列出来就是假能力。
+//
+// 不用 provider.config.whitelist 过滤：它是上游给官方客户端控发布节奏的开关，
+// 既不等于账号授权（授权由上游按请求实时判，普号打 M4 是 402），也常年滞后于
+// models / model_order。2026-12-13 M Plan 全档位上线的 DeepSeek-Flash 就是这样：
+// 已写进 models 且排在 model_order 第 2 位，whitelist 里仍是旧的三个 MiniMax
+// 型号；按 whitelist 过滤，/v1/models 会一直看不到它。上游真下线的模型会从
+// models 消失，同步照样删；运维不想露出的型号用 models.hidden。
 func ParseUpstream(raw []byte) ([]Info, time.Duration, error) {
 	var p upstreamCatalog
 	if err := json.Unmarshal(raw, &p); err != nil {
@@ -76,17 +83,9 @@ func ParseUpstream(raw []byte) ([]Info, time.Duration, error) {
 		return nil, ttl, fmt.Errorf("模型目录为空")
 	}
 
-	allowed := map[string]bool{}
-	for _, id := range prov.Config.Whitelist {
-		allowed[strings.ToLower(strings.TrimSpace(id))] = true
-	}
-
 	var out []Info
 	for _, key := range orderedKeys(models, prov.Config.ModelOrder) {
 		m := models[key]
-		if len(allowed) > 0 && !allowed[strings.ToLower(key)] {
-			continue
-		}
 		if !outputsText(m) {
 			continue
 		}

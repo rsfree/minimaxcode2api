@@ -69,6 +69,9 @@ type Server struct {
 	planMu    sync.Mutex
 	planCache map[string]planEntry
 
+	// catalogMu 串行化模型目录同步：后台定时循环与面板手动刷新共用。
+	catalogMu sync.Mutex
+
 	// 面板「音色」页的列表缓存：上游 get_voice_list 有 327 条，没必要每次刷新都打。
 	voiceMu      sync.Mutex
 	voiceCache   []media.Voice
