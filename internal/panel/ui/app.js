@@ -20,6 +20,9 @@
     voiceURL: '',
     pollTimer: null,
     logTimer: null,
+    quotaTimer: null,
+    quotaLastLoad: 0,
+    quotaResetFired: new Set(),
     busy: false,
   };
 
@@ -50,6 +53,7 @@
   const fmtLeft = (sec) => {
     sec = Number(sec) || 0;
     if (sec <= 0) return '已过期';
+    if (sec < 60) return Math.ceil(sec) + ' 秒';
     if (sec < 3600) return Math.round(sec / 60) + ' 分钟';
     if (sec < 86400) return (sec / 3600).toFixed(1) + ' 小时';
     return (sec / 86400).toFixed(1) + ' 天';
@@ -135,6 +139,7 @@
     state.key = '';
     stopPolling();
     stopLogAuto();
+    stopQuotaAuto();
     stopTaskAuto();
     stopTaskSync();
     showGate();
@@ -164,7 +169,8 @@
     }
     // 模型页同样不该在切走后继续轮询。
     if (view !== 'models') stopModelsAuto();
-    if (view === 'overview') { loadOverview(); loadUsage(); }
+    if (view !== 'overview') stopQuotaAuto();
+    if (view === 'overview') { loadOverview(); loadUsage(); startQuotaAuto(); }
     if (view === 'accounts') loadAccounts();
     if (view === 'models') { loadModels(); startModelsAuto(); }
     if (view === 'api') loadApiDocs();
@@ -178,13 +184,13 @@
 
   // ---------- 概览 ----------
 
-  async function loadOverview() {
+  async function loadOverview(fresh = false) {
     try {
       const d = await api('/panel/api/overview');
       $('#ver').textContent = 'v' + d.version;
       renderStats(d);
       renderEndpoints(d);
-      loadQuota();
+      loadQuota(fresh);
     } catch (err) {
       if (err.status === 401) return showGate();
       toast(err.message, true);
@@ -238,18 +244,95 @@
 
   // 账号额度：三组池子并列（图片免费次数 / token plan + 积分 / 5h·周窗口）。
   // 它们互不换算，也**不能**合并成一个"总余额"—— 单位与失效条件都不同。
-  async function loadQuota() {
+  //
+  // 自动重置/自动刷新：
+  //   - 每 1s 更新「X 后重置」倒计时；
+  //   - 窗口到点先把该行已用归零（旧快照的百分比作废），再用 fresh=1
+  //     穿透服务端 60s 缓存拉一次上游新窗口；
+  //   - 概览停留期间每 60s 自动刷新一次；离开概览即停（同任务/模型轮询纪律）。
+  let quotaLoading = false;
+  let quotaAgain = false;
+  let quotaFreshTimer = null;
+
+  function stopQuotaAuto() {
+    if (state.quotaTimer) {
+      clearInterval(state.quotaTimer);
+      state.quotaTimer = null;
+    }
+    if (quotaFreshTimer) {
+      clearTimeout(quotaFreshTimer);
+      quotaFreshTimer = null;
+    }
+  }
+
+  function startQuotaAuto() {
+    if (state.quotaTimer) return;
+    state.quotaTimer = setInterval(tickQuota, 1000);
+  }
+
+  function scheduleQuotaFresh(delay) {
+    if (quotaFreshTimer) return;
+    quotaFreshTimer = setTimeout(() => {
+      quotaFreshTimer = null;
+      if (state.view === 'overview') loadQuota(true);
+    }, delay);
+  }
+
+  function tickQuota() {
+    if (state.view !== 'overview') return;
+    const now = Date.now();
+    let needFresh = false;
+    $$('#quota-list .quota-row[data-end]').forEach((row) => {
+      const end = Number(row.dataset.end) || 0;
+      if (!end) return;
+      const left = row.querySelector('.q-left');
+      const pctEl = row.querySelector('.q-pct');
+      const fill = row.querySelector('.q-bar > i');
+      if (now < end) {
+        if (left) left.textContent = ` · ${fmtLeft((end - now) / 1000)} 后重置`;
+        return;
+      }
+      // 到点：旧快照的已用百分比作废，先归零，再用 fresh 拉上游确认。
+      if (left) left.textContent = ' · 已重置';
+      if (pctEl) pctEl.textContent = '0%';
+      if (fill) fill.style.width = '0%';
+      const bar = row.querySelector('.q-bar');
+      if (bar) bar.classList.remove('warn');
+      const key = row.dataset.key || '';
+      if (key && !state.quotaResetFired.has(key)) {
+        state.quotaResetFired.add(key);
+        needFresh = true;
+      }
+    });
+    if (needFresh) scheduleQuotaFresh(1200);
+    if (now - state.quotaLastLoad >= 60000) loadQuota(false);
+  }
+
+  async function loadQuota(fresh = false) {
     const card = $('#quota-card');
     if (!card) return;
+    if (quotaLoading) {
+      if (fresh) quotaAgain = true;
+      return;
+    }
+    quotaLoading = true;
     try {
-      const d = await api('/panel/api/quota');
+      const d = await api('/panel/api/quota' + (fresh ? '?fresh=1' : ''));
       renderQuota(d);
     } catch (err) {
-      if (err.status === 401) return showGate();
+      if (err.status === 401) { stopQuotaAuto(); return showGate(); }
       card.hidden = false;
       const box = $('#quota-list');
       box.textContent = '';
       box.appendChild(el('div', 'q-err', '额度读取失败：' + err.message));
+    } finally {
+      // 失败也要记时间：否则 tick 每秒重试一次，把抖动放大成请求风暴。
+      state.quotaLastLoad = Date.now();
+      quotaLoading = false;
+      if (quotaAgain) {
+        quotaAgain = false;
+        setTimeout(() => { if (state.view === 'overview') loadQuota(true); }, 800);
+      }
     }
   }
 
@@ -284,13 +367,26 @@
     return n.toFixed(0);
   };
 
-  function windowRow(label, pctStr, endMs) {
+  function windowRow(label, pctStr, endMs, key) {
     const row = el('div', 'quota-row');
     row.appendChild(el('span', 'q-k', label));
-    const p = pctNum(pctStr);
+    let p = pctNum(pctStr);
+    const end = Number(endMs) || 0;
+    const passed = end > 0 && Date.now() >= end;
+    if (passed) p = 0; // 已过重置点：旧快照的已用百分比不再可信
     row.appendChild(bar(p, p != null && p >= 90));
-    const left = endMs ? ` · ${fmtLeft((Number(endMs) - Date.now()) / 1000)} 后重置` : '';
-    row.appendChild(el('span', 'q-v mono', (p == null ? '—' : p + '%') + left));
+    const v = el('span', 'q-v mono');
+    v.appendChild(el('span', 'q-pct', p == null ? '—' : p + '%'));
+    const left = el('span', 'q-left');
+    if (end) {
+      row.dataset.end = String(end);
+      row.dataset.key = key + ':' + end;
+      left.textContent = passed
+        ? ' · 已重置'
+        : ` · ${fmtLeft((end - Date.now()) / 1000)} 后重置`;
+    }
+    v.appendChild(left);
+    row.appendChild(v);
     return row;
   }
 
@@ -341,8 +437,8 @@
     // 5 小时 / 周窗口：频控百分比，不是余额。只有真的有 token plan 才有窗口。
     const w = plan.window;
     if (m && m.has_token_plan && w) {
-      wrap.appendChild(windowRow('5 小时窗口', w.interval_used_percent, w.interval_end_ms));
-      wrap.appendChild(windowRow('周窗口', w.weekly_used_percent, w.weekly_end_ms));
+      wrap.appendChild(windowRow('5 小时窗口', w.interval_used_percent, w.interval_end_ms, q.id + ':5h'));
+      wrap.appendChild(windowRow('周窗口', w.weekly_used_percent, w.weekly_end_ms, q.id + ':week'));
     } else if (m && m.has_token_plan && plan.window_error) {
       wrap.appendChild(el('div', 'q-sub', '窗口用量不可用：' + plan.window_error));
     }
@@ -426,7 +522,7 @@
     }
   }
 
-  $('#refresh-overview').addEventListener('click', () => { loadOverview(); loadUsage(); });
+  $('#refresh-overview').addEventListener('click', () => { loadOverview(true); loadUsage(); });
 
   $('#probe-btn').addEventListener('click', async (e) => {
     const btn = e.currentTarget;

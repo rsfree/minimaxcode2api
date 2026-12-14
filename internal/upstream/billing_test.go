@@ -48,3 +48,31 @@ func TestBillingRetryableAcrossAccounts(t *testing.T) {
 		t.Fatal("402 仍应被识别为计费错误，用于账号冷却")
 	}
 }
+
+// 窗口限额触顶与通用 429 / 模型权限 402 区分：前者要等窗口重置。
+func TestQuotaWindowError(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   bool
+	}{
+		{"429 + Token Plan 用量上限", 429, `{"error":{"type":"rate_limit_error","message":"已达到 Token Plan 用量上限 (2056)"}}`, true},
+		{"402 plan balance", 402, `{"error":{"message":"the user's plan balance has run out"}}`, true},
+		{"400 insufficient quota", 400, `{"error":{"message":"Insufficient quota for this request"}}`, true},
+		{"429 通用频控不算", 429, `{"error":{"type":"rate_limit_error","message":"too many requests"}}`, false},
+		{"402 权限 insufficient balance 不算", 402, `{"error":{"message":"insufficient balance (1008)"}}`, false},
+		{"400 参数错不算", 400, `{"error":{"message":"max_tokens must be positive"}}`, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := ParseError(c.status, strings.NewReader(c.body))
+			if got := e.QuotaWindowError(); got != c.want {
+				t.Fatalf("QuotaWindowError() = %v，期望 %v（body=%s）", got, c.want, c.body)
+			}
+		})
+	}
+	if QuotaWindowMessage("") {
+		t.Fatal("空文案不应命中")
+	}
+}

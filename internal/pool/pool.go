@@ -32,7 +32,11 @@ var (
 type state struct {
 	inflight      int
 	cooldownUntil time.Time
-	failures      int
+	// quotaUntil 是「额度窗口耗尽」的自动恢复时间：5h/周窗口在 end_ms 触顶后，
+	// 上游不会再放行，直到窗口到点重置。与 cooldownUntil 分开存，是为了
+	// 只在窗口重置/额度恢复时解除它，不被一次成功或普通冷却清理误清。
+	quotaUntil time.Time
+	failures   int
 	// cooldownStage 429 指数退避的阶梯计数，成功一次清零。
 	cooldownStage int
 	// billingStage 无模型上下文的 402 阶梯计数（兼容路径）。
@@ -113,6 +117,38 @@ func (p *Pool) Success(id, scope string) {
 		s.cooldownUntil = time.Time{}
 		if scope != "" {
 			delete(s.billing, scope)
+		}
+	}
+}
+
+// SetQuotaReset 设置/解除账号的「额度窗口挂起」。
+//
+// until 在未来：账号挂起到该时刻（通常是上游窗口的 end_time），到点自动失效，
+// 不需要定时器——Pick / AllCooling 判断时间即可，等同于"窗口重置后自动恢复"。
+// until 为零值或已过去：解除挂起（不影响其他冷却）。
+//
+// 与 Failure(429/402) 的退避冷却互补：退避只是"别频繁重撞"，这里才是
+// "知道确切的恢复时刻，到点自动放行"。
+func (p *Pool) SetQuotaReset(id string, until time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+	if !until.After(now) {
+		if s, ok := p.state[id]; ok {
+			s.quotaUntil = time.Time{}
+		}
+		return
+	}
+	s := p.st(id)
+	s.quotaUntil = until
+	// 窗口重置是权威的「可以再试」时刻：之前 429 退避或按模型 402 冷却
+	// 不能比它活得更久，否则窗口都重置了账号还被旧冷却压着。
+	if s.cooldownUntil.After(until) {
+		s.cooldownUntil = until
+	}
+	for _, b := range s.billing {
+		if b != nil && b.until.After(until) {
+			b.until = until
 		}
 	}
 }
@@ -248,7 +284,7 @@ func (p *Pool) Pick(scope string, exclude map[string]bool) (*Lease, error) {
 			continue
 		}
 		s := p.st(a.ID)
-		if now.Before(s.cooldownUntil) {
+		if now.Before(s.cooldownUntil) || now.Before(s.quotaUntil) {
 			cooling++
 			continue
 		}
@@ -320,6 +356,8 @@ type Stats struct {
 	CooldownUntil time.Time `json:"cooldown_until"`
 	Failures      int       `json:"failures"`
 	Available     bool      `json:"available"`
+	// QuotaUntil 额度窗口耗尽后的自动恢复时刻（未耗尽时为零值）。
+	QuotaUntil time.Time `json:"quota_until,omitempty"`
 	// Billing 该账号当前按模型/工具维度的 402 冷却（到期时间）。
 	Billing map[string]time.Time `json:"billing,omitempty"`
 }
@@ -340,12 +378,17 @@ func (p *Pool) Snapshot() map[string]Stats {
 				billing[scope] = b.until
 			}
 		}
+		until := s.cooldownUntil
+		if s.quotaUntil.After(until) {
+			until = s.quotaUntil
+		}
 		out[id] = Stats{
 			ID:            id,
 			Inflight:      s.inflight,
-			CooldownUntil: s.cooldownUntil,
+			CooldownUntil: until,
 			Failures:      s.failures,
-			Available:     !now.Before(s.cooldownUntil),
+			Available:     !now.Before(until),
+			QuotaUntil:    s.quotaUntil,
 			Billing:       billing,
 		}
 	}
@@ -371,7 +414,7 @@ func (p *Pool) AllCooling(scope string) bool {
 			continue
 		}
 		s := p.st(a.ID)
-		if !now.Before(s.cooldownUntil) && !s.coolingFor(scope, now) {
+		if !now.Before(s.cooldownUntil) && !now.Before(s.quotaUntil) && !s.coolingFor(scope, now) {
 			return false
 		}
 	}
@@ -384,6 +427,7 @@ func (p *Pool) Reset(id string) {
 	defer p.mu.Unlock()
 	if s, ok := p.state[id]; ok {
 		s.cooldownUntil = time.Time{}
+		s.quotaUntil = time.Time{}
 		s.failures = 0
 		s.cooldownStage = 0
 		s.billing = nil

@@ -152,6 +152,30 @@ func (e *APIError) BillingError() bool {
 		strings.Contains(low, "insufficient balance")
 }
 
+// QuotaWindowMessage 判断一段上游错误文案是否表示「5h/周窗口限额触顶」。
+//
+// 与通用 429 频控、单模型权限 402 区分开：后两者等几十秒/换模型就能恢复，
+// 窗口限额则要等到窗口 end_time 重置。命中后 server 会去查一次 remains_percent
+// 拿准确的重置时间，所以这里宁可少认（别误判普通报错）也不乱认。
+func QuotaWindowMessage(msg string) bool {
+	low := strings.ToLower(msg)
+	if strings.Contains(low, "用量上限") || strings.Contains(low, "token plan") {
+		return true
+	}
+	return strings.Contains(low, "plan balance has run out") ||
+		strings.Contains(low, "insufficient quota") ||
+		strings.Contains(low, "quota exceeded") ||
+		strings.Contains(low, "limited quota")
+}
+
+// QuotaWindowError 是否是套餐窗口限额触顶。
+func (e *APIError) QuotaWindowError() bool {
+	if e == nil {
+		return false
+	}
+	return QuotaWindowMessage(e.Error())
+}
+
 // ParseError 读取并解析错误响应。
 func ParseError(status int, body io.Reader) *APIError {
 	raw, _ := io.ReadAll(io.LimitReader(body, 64<<10))

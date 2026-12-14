@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -59,6 +60,62 @@ type Window struct {
 	IntervalEndMs       int64     `json:"interval_end_ms"`
 	WeeklyEndMs         int64     `json:"weekly_end_ms"`
 	FetchedAt           time.Time `json:"fetched_at"`
+}
+
+// ExhaustedUntil 根据 5h / 周窗口用量，推导「额度耗尽后自动恢复」的时刻。
+//
+// 两个窗口各自独立重置：
+//   - 任一窗口已用百分比 >= 100 且其重置时间在未来，说明该窗口已经触顶；
+//   - 两个都触顶时取**较晚**的那个重置时间 —— 5h 先恢复也没用，周窗口仍卡着；
+//   - 重置时间已过去（旧快照）或百分比解析不出来时忽略，不猜。
+//
+// 都未触顶返回零值, false。面板「到点自动归零」与网关「账号到点自动恢复」
+// 共用这一份判据，避免两边各写一套阈值。
+func (w *Window) ExhaustedUntil(now time.Time) (time.Time, bool) {
+	if w == nil {
+		return time.Time{}, false
+	}
+	var until time.Time
+	check := func(pct string, endMs int64) {
+		v, ok := percentValue(pct)
+		if !ok || v < 100 || endMs <= 0 {
+			return
+		}
+		t := time.UnixMilli(endMs)
+		if t.After(now) && t.After(until) {
+			until = t
+		}
+	}
+	check(w.IntervalUsedPercent, w.IntervalEndMs)
+	check(w.WeeklyUsedPercent, w.WeeklyEndMs)
+	if until.IsZero() {
+		return time.Time{}, false
+	}
+	return until, true
+}
+
+// percentValue 从上游的 "100%" / "99.5%" / 100 这类写法里取出第一个数字。
+// 与前端 pctNum 保持同口径；解析不出来返回 false（不假装是 0）。
+func percentValue(s string) (float64, bool) {
+	start := -1
+	for i := 0; i < len(s); i++ {
+		if (s[i] >= '0' && s[i] <= '9') || s[i] == '.' {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return 0, false
+	}
+	end := start
+	for end < len(s) && ((s[end] >= '0' && s[end] <= '9') || s[end] == '.') {
+		end++
+	}
+	v, err := strconv.ParseFloat(s[start:end], 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
 }
 
 // Plan 是面板一张卡需要的全部额度信息。

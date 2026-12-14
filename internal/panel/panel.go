@@ -203,6 +203,12 @@ func (p *Panel) overview(w http.ResponseWriter, r *http.Request) {
 //
 // 账号之间**并发**取数：串行时 5 个账号 × 两个 6-8s 超时会把首屏拖到 40s+。
 func (p *Panel) quota(w http.ResponseWriter, r *http.Request) {
+	// fresh=1 绕过 server 侧 60s 额度缓存：面板窗口到点自动重置时，必须
+	// 立刻拿到上游新窗口，而不是把旧快照的 100% 再展示一分钟。
+	ctx := r.Context()
+	if v := r.URL.Query().Get("fresh"); v == "1" || v == "true" {
+		ctx = quota.WithFresh(ctx)
+	}
 	accounts := p.d.Store.List()
 	targets := make([]store.Account, 0, 5)
 	for _, a := range accounts {
@@ -226,7 +232,7 @@ func (p *Panel) quota(w http.ResponseWriter, r *http.Request) {
 			item := map[string]any{"id": a.ID, "label": firstNonEmpty(a.Label, a.ID)}
 			if p.d.Quota == nil {
 				item["error"] = "额度接口未配置"
-			} else if q, err := p.d.Quota(r.Context(), a); err != nil {
+			} else if q, err := p.d.Quota(ctx, a); err != nil {
 				item["error"] = err.Error()
 			} else if q != nil {
 				item["total"] = q.Total
@@ -236,7 +242,7 @@ func (p *Panel) quota(w http.ResponseWriter, r *http.Request) {
 				item["fetched_at"] = q.FetchedAt.Local().Format("2006-01-02 15:04:05")
 			}
 			if p.d.Plan != nil {
-				if plan, err := p.d.Plan(r.Context(), a); err != nil {
+				if plan, err := p.d.Plan(ctx, a); err != nil {
 					item["plan"] = map[string]any{"membership_error": err.Error()}
 				} else if plan != nil {
 					item["plan"] = planBody(plan)

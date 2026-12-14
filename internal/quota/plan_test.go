@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // 上游真实响应（2026-11-19 生产实测截取），字段名与类型必须一模一样：
@@ -153,5 +154,49 @@ func TestPlanOrigin(t *testing.T) {
 		if got := PlanOrigin(in); got != want {
 			t.Errorf("PlanOrigin(%q) = %q，期望 %q", in, got, want)
 		}
+	}
+}
+
+// ExhaustedUntil 是「窗口到点自动恢复」的唯一判据：
+// 只有已用 >=100% 且重置时间在未来的窗口才算触顶；两个都触顶取最晚的那个。
+func TestWindowExhaustedUntil(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	intEnd := now.Add(2 * time.Hour)
+	weekEnd := now.Add(48 * time.Hour)
+	mk := func(interval, weekly string, iEnd, wEnd int64) *Window {
+		return &Window{IntervalUsedPercent: interval, WeeklyUsedPercent: weekly, IntervalEndMs: iEnd, WeeklyEndMs: wEnd}
+	}
+	cases := []struct {
+		name   string
+		w      *Window
+		want   time.Time
+		wantOK bool
+	}{
+		{"nil", nil, time.Time{}, false},
+		{"都未触顶", mk("99.9%", "80%", intEnd.UnixMilli(), weekEnd.UnixMilli()), time.Time{}, false},
+		{"5h 触顶", mk("100%", "10%", intEnd.UnixMilli(), weekEnd.UnixMilli()), intEnd, true},
+		{"周触顶", mk("20%", "100.0%", intEnd.UnixMilli(), weekEnd.UnixMilli()), weekEnd, true},
+		{"两个都触顶取更晚", mk("100%", "120%", intEnd.UnixMilli(), weekEnd.UnixMilli()), weekEnd, true},
+		{"重置时间已过去则忽略", mk("100%", "10%", now.Add(-time.Minute).UnixMilli(), weekEnd.UnixMilli()), time.Time{}, false},
+		{"百分比解析不了不猜", mk("n/a", "12%", intEnd.UnixMilli(), weekEnd.UnixMilli()), time.Time{}, false},
+		{"缺 end_time 忽略", mk("100%", "10%", 0, weekEnd.UnixMilli()), time.Time{}, false},
+		{"带前缀数字也能解析", mk(">= 100%", "0%", intEnd.UnixMilli(), weekEnd.UnixMilli()), intEnd, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := c.w.ExhaustedUntil(now)
+			if ok != c.wantOK || !got.Equal(c.want) {
+				t.Fatalf("ExhaustedUntil = (%v, %v)，期望 (%v, %v)", got, ok, c.want, c.wantOK)
+			}
+		})
+	}
+}
+
+func TestFreshContext(t *testing.T) {
+	if IsFresh(context.Background()) {
+		t.Fatal("默认 ctx 不应标记 fresh")
+	}
+	if !IsFresh(WithFresh(context.Background())) {
+		t.Fatal("WithFresh 后应返回 true")
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/linguo2625469/minimaxcode2api/internal/pool"
 	"github.com/linguo2625469/minimaxcode2api/internal/reqlog"
 	"github.com/linguo2625469/minimaxcode2api/internal/store"
+	"github.com/linguo2625469/minimaxcode2api/internal/upstream"
 )
 
 // mediaBase 媒体网关地址：默认从文本上游地址推导
@@ -176,6 +177,9 @@ func (s *Server) callMediaScoped(ctx context.Context, scope, tool string, payloa
 				// 按 scope 冷却后换号，别把整号的其他工具容量一起冻掉。
 				// 402 发生在生成之前，换号不会重复扣费。
 				s.Pool.Failure(acct.ID, http.StatusPaymentRequired, scope)
+				if upstream.QuotaWindowMessage(me.Message) {
+					s.scheduleQuotaSync(acct)
+				}
 				exclude[acct.ID] = true
 				continue
 			}
@@ -194,6 +198,9 @@ func (s *Server) callMediaScoped(ctx context.Context, scope, tool string, payloa
 				s.Pool.Failure(acct.ID, http.StatusUnauthorized, scope)
 			} else {
 				s.Pool.Failure(acct.ID, me.HTTPStatus, scope)
+				if me.HTTPStatus == http.StatusTooManyRequests || me.Code == http.StatusTooManyRequests {
+					s.scheduleQuotaSync(acct)
+				}
 			}
 		}
 		exclude[acct.ID] = true

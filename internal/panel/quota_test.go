@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -216,5 +217,65 @@ func TestPanelQuotaPlanSection(t *testing.T) {
 	}
 	if nw.Plan.WindowError == "" {
 		t.Error("窗口错误应透出")
+	}
+}
+
+// 面板自动重置要能绕过 server 的 60s 缓存：?fresh=1 必须把标记传给
+// Quota 与 Plan 两个注入函数，普通请求不带标记。
+func TestPanelQuotaFreshFlag(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.APIKey = "test-key"
+	cfg.AdminPassword = ""
+	cfg.DataDir = dir
+	holder := config.NewHolder(cfg)
+	st, err := store.Open(filepath.Join(dir, "accounts.json"))
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	if err := st.Add(&store.Account{ID: "a1", AccessToken: "mmoat_x"}); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+
+	var mu sync.Mutex
+	var quotaFresh, planFresh []bool
+	p := New(Deps{
+		Cfg: holder, Store: st, Start: time.Now(),
+		Quota: func(ctx context.Context, _ store.Account) (*quota.ImageFree, error) {
+			mu.Lock()
+			quotaFresh = append(quotaFresh, quota.IsFresh(ctx))
+			mu.Unlock()
+			return &quota.ImageFree{Total: 10, Used: 0, Remaining: 10, FetchedAt: time.Now()}, nil
+		},
+		Plan: func(ctx context.Context, _ store.Account) (*quota.Plan, error) {
+			mu.Lock()
+			planFresh = append(planFresh, quota.IsFresh(ctx))
+			mu.Unlock()
+			return &quota.Plan{}, nil
+		},
+	})
+	mux := http.NewServeMux()
+	p.Mount(mux)
+
+	hit := func(path string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer test-key")
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s 状态码 = %d，body=%s", path, rr.Code, rr.Body.String())
+		}
+	}
+	hit("/panel/api/quota")
+	hit("/panel/api/quota?fresh=1")
+
+	mu.Lock()
+	defer mu.Unlock()
+	want := []bool{false, true}
+	for name, got := range map[string][]bool{"Quota": quotaFresh, "Plan": planFresh} {
+		if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+			t.Fatalf("%s fresh 标记 = %v，期望 %v", name, got, want)
+		}
 	}
 }

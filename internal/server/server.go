@@ -68,6 +68,11 @@ type Server struct {
 	// 套餐 / 积分 / 窗口：另一组池子，独立缓存（见 quota.go 的 PlanForAccount）。
 	planMu    sync.Mutex
 	planCache map[string]planEntry
+	// 额度窗口同步：失败时异步查一次 remains_percent，把重置时间写进账号池。
+	// 按账号去重 + 15s 限频，避免 429/402 风暴把额度接口打成筛子。
+	quotaSyncMu   sync.Mutex
+	quotaSyncBusy map[string]bool
+	quotaSyncAt   map[string]time.Time
 
 	// catalogMu 串行化模型目录同步：后台定时循环与面板手动刷新共用。
 	catalogMu sync.Mutex

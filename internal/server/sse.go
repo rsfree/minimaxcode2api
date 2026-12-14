@@ -186,6 +186,11 @@ func (s *Server) doUpstream(ctx context.Context, body []byte, stream bool, model
 			}
 			s.Pool.Failure(acct.ID, failStatus, model)
 			s.noteAccountError(acct.ID, apiErr)
+			// 额度类失败（窗口限额 429 / 计费 402）：后台查一次窗口重置时间，
+			// 把账号挂到准确的重置时刻，到点自动恢复，不再盲目 5m→30m 退避。
+			if apiErr.BillingError() || apiErr.QuotaWindowError() {
+				s.scheduleQuotaSync(acct)
+			}
 			resp = nil
 			break
 		}
